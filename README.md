@@ -110,7 +110,6 @@ Block reasons: `IP_BLOCK_INGRESS`, `PORT_BLOCK_INGRESS`, `IP_BLOCK_EGRESS`, `POR
 ---
 
 ## Current limitations
-- No single source of truth for FFI structs, C and Rust impl can go out of sync, TODO: use https://github.com/rust-lang/rust-bindgen
 - TCP and UDP only — ICMP rules are not supported
 - No stateful tracking — rules are purely per-packet 
 ---

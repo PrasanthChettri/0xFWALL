@@ -1,0 +1,28 @@
+#ifndef FWALL_LOADER_H
+#define FWALL_LOADER_H
+
+/*
+ * Public API of libloader.a — the single source of truth for the C <-> Rust
+ * FFI boundary. Rust_US/build.rs runs bindgen on this header, and loader.c
+ * includes it so the C compiler checks the implementation against it.
+ */
+
+#include "shared.h"
+
+/* Opaque to callers: only ever handled through a pointer. */
+struct bpf_metadata;
+
+/* Lifecycle */
+int load_epbf(const char *ifname);
+struct bpf_metadata *get_bpf_obj(void);
+void cleanup(void *bpf_md);
+
+/* Event polling: returns >0 events consumed, 0 on timeout, <0 on error. */
+int poll_logs(void *bpf_md, struct event *event, int ms);
+
+/* Rule management: returns 0 on success, non-zero on error. */
+int manage_ipv4_rule(const struct ipv4_rule_key *rk, rule_action_t action, rule_direction_t direction);
+int manage_ipv6_rule(const struct ipv6_rule_key *rk, rule_action_t action, rule_direction_t direction);
+int manage_port_rule(const struct port_rule_key *rk, rule_action_t action, rule_direction_t direction);
+
+#endif /* FWALL_LOADER_H */

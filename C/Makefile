@@ -35,7 +35,7 @@ $(TARGET_DIR)/%.skel.h: $(TARGET_DIR)/%.o
 	$(BPFTOOL) gen skeleton $< > $@
 
 # Rule for the static library
-$(LIBLOADER): loader.c shared.h $(SKELS)
+$(LIBLOADER): loader.c loader.h shared.h $(SKELS)
 	$(CLANG) $(CFLAGS_LOADER) -c $< -o $(TARGET_DIR)/loader.o
 	$(AR) rcs $@ $(TARGET_DIR)/loader.o
 	rm $(TARGET_DIR)/loader.o

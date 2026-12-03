@@ -8,6 +8,7 @@
 #include <linux/if_link.h>
 #include <net/if.h>
 #include "shared.h"
+#include "loader.h"
 #include "target/epbf_xdp_ingress.skel.h"
 #include "target/epbf_tc_egress.skel.h"
 
@@ -30,8 +31,6 @@ struct bpf_metadata* get_bpf_obj(void) {
     if (!bm) { return NULL; }
     return bm;
 }
-
-void cleanup(void *);
 
 int handle_log_rb(void *ctx, void *data, size_t len) {
     struct bpf_metadata *bpf_md = (struct bpf_metadata *)ctx;

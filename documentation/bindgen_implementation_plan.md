@@ -1,5 +1,11 @@
 # 0xFWALL — Bindgen Architecture & Code Planning Guide
 
+> **Status: implemented (2026-12-03).** Differences from the plan below:
+> - bindgen 0.72; `.prepend_enum_name(false)` so enum constants are `RULE_ACTION_UPSERT`, not `rule_action_t_RULE_ACTION_UPSERT`.
+> - `rule_table` is not generated (unused); `in6_addr` comes in transitively via `ipv6_rule_key` (a union — construct with `u6_addr8: octets`).
+> - Layout checks are **compile-time** `const _: () = assert!(...)` blocks in bindgen 0.72, not `#[test]` functions — a mismatch fails `cargo build`.
+> - Because both sides regenerate from the same headers, the remaining risk is a **stale `libloader.a`**: `build.rs` now refuses to build if `C/shared.h` or `C/loader.h` is newer than `C/target/libloader.a`.
+
 This document details the design, architecture, and step-by-step implementation plan for integrating **`bindgen`** into the 0xFWALL project. This setup establishes C headers as the **single source of truth** for all shared data structures, constants, enums, and loader function signatures, eliminating manual code duplication between C and Rust.
 
 ---
