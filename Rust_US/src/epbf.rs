@@ -147,7 +147,7 @@ unsafe extern "C" {
 
 pub struct EPBFProgram {
     handle: *mut c_void,
-    current_rules: Option<Rules>
+    current_rules: Mutex<Option<Rules>>
 }
 
 unsafe impl Send for EPBFProgram {}
@@ -168,7 +168,7 @@ impl EPBFProgram {
         self.handle = std::ptr::null_mut() ; 
         Ok(())
     }
-    pub fn attach(ifname: &str) -> Result<Arc<Mutex<Self>>, i32> {
+    pub fn attach(ifname: &str) -> Result<Arc<Self>, i32> {
         let c_ifname = CString::new(ifname).map_err(|_| -1_i32)?;
 
         let err_epbf = unsafe { load_epbf(c_ifname.as_ptr()) };
@@ -178,87 +178,28 @@ impl EPBFProgram {
         let bpf_obj = unsafe { get_bpf_obj() };
         Ok(
             Arc::new(
-                Mutex::new(Self { handle: bpf_obj, current_rules: None })
+                Self { handle: bpf_obj, current_rules: Mutex::new(None) }
             )
         )
     }
 
-    fn get_diff(&self, new_rules: &Rules) -> (Rules, Rules) {
-        let current_unwrapped = self.current_rules.as_ref().unwrap();
-
-        // Convert current rules to HashSets
-        let c_ipv4_ingress_set: HashSet<_> = current_unwrapped.ingress.blocked_ipv4.iter().cloned().collect();
-        let c_ipv6_ingress_set: HashSet<_> = current_unwrapped.ingress.blocked_ipv6.iter().cloned().collect();
-        let c_ipv4_egress_set: HashSet<_> = current_unwrapped.egress.blocked_ipv4.iter().cloned().collect();
-        let c_ipv6_egress_set: HashSet<_> = current_unwrapped.egress.blocked_ipv6.iter().cloned().collect();
-        let c_port_ingress_set: HashSet<_> = current_unwrapped.ingress.blocked_ports.iter().cloned().collect();
-        let c_port_egress_set: HashSet<_> = current_unwrapped.egress.blocked_ports.iter().cloned().collect();
-
-        // Convert new rules to HashSets
-        let n_ipv4_ingress_set: HashSet<_> = new_rules.ingress.blocked_ipv4.iter().cloned().collect();
-        let n_ipv6_ingress_set: HashSet<_> = new_rules.ingress.blocked_ipv6.iter().cloned().collect();
-        let n_ipv4_egress_set: HashSet<_> = new_rules.egress.blocked_ipv4.iter().cloned().collect();
-        let n_ipv6_egress_set: HashSet<_> = new_rules.egress.blocked_ipv6.iter().cloned().collect();
-        let n_port_ingress_set: HashSet<_> = new_rules.ingress.blocked_ports.iter().cloned().collect();
-        let n_port_egress_set: HashSet<_> = new_rules.egress.blocked_ports.iter().cloned().collect();
-
-        // Calculate "to delete"
-        let ipv4_ingress_to_delete: Vec<_> = c_ipv4_ingress_set.difference(&n_ipv4_ingress_set).cloned().collect();
-        let ipv6_ingress_to_delete: Vec<_> = c_ipv6_ingress_set.difference(&n_ipv6_ingress_set).cloned().collect();
-        let ipv4_egress_to_delete: Vec<_> = c_ipv4_egress_set.difference(&n_ipv4_egress_set).cloned().collect();
-        let ipv6_egress_to_delete: Vec<_> = c_ipv6_egress_set.difference(&n_ipv6_egress_set).cloned().collect();
-        let port_ingress_to_delete: Vec<_> = c_port_ingress_set.difference(&n_port_ingress_set).cloned().collect();
-        let port_egress_to_delete: Vec<_> = c_port_egress_set.difference(&n_port_egress_set).cloned().collect();
-
-        // Calculate "to add" (upsert)
-        let ipv4_ingress_to_add: Vec<_> = n_ipv4_ingress_set.difference(&c_ipv4_ingress_set).cloned().collect();
-        let ipv6_ingress_to_add: Vec<_> = n_ipv6_ingress_set.difference(&c_ipv6_ingress_set).cloned().collect();
-        let ipv4_egress_to_add: Vec<_> = n_ipv4_egress_set.difference(&c_ipv4_egress_set).cloned().collect();
-        let ipv6_egress_to_add: Vec<_> = n_ipv6_egress_set.difference(&c_ipv6_egress_set).cloned().collect();
-        let port_ingress_to_add: Vec<_> = n_port_ingress_set.difference(&c_port_ingress_set).cloned().collect();
-        let port_egress_to_add: Vec<_> = n_port_egress_set.difference(&c_port_egress_set).cloned().collect();
-
-        let to_delete_rules = Rules {
-            ingress: RuleSet {
-                blocked_ipv4: ipv4_ingress_to_delete,
-                blocked_ipv6: ipv6_ingress_to_delete,
-                blocked_ports: port_ingress_to_delete,
-            },
-            egress: RuleSet {
-                blocked_ipv4: ipv4_egress_to_delete,
-                blocked_ipv6: ipv6_egress_to_delete,
-                blocked_ports: port_egress_to_delete,
-            },
-        };
-        let to_add_rules = Rules {
-            ingress: RuleSet {
-                blocked_ipv4: ipv4_ingress_to_add,
-                blocked_ipv6: ipv6_ingress_to_add,
-                blocked_ports: port_ingress_to_add,
-            },
-            egress: RuleSet {
-                blocked_ipv4: ipv4_egress_to_add,
-                blocked_ipv6: ipv6_egress_to_add,
-                blocked_ports: port_egress_to_add,
-            },
-        };
-        (to_add_rules, to_delete_rules)
-    }
-    
-    pub fn reload_rules(&mut self, rules: Rules) -> Result<(), i32> {
-        match &self.current_rules {
-            Some(_) => {
-                let (to_add, to_delete) = self.get_diff(&rules) ; 
-                self.load_rules(to_add)? ; 
-                self.delete_rules(to_delete)?; 
-                self.current_rules = Some(rules) ;
+        
+    pub fn reload_rules(&self, rules: Rules) -> Result<(), i32> {
+        let mut guard = self.current_rules.lock().unwrap() ; 
+        match guard.as_ref() {
+            Some(curr_rules) => {
+                let (to_add, to_delete) = Rules::get_diff(curr_rules, &rules) ; 
+                self.upsert_rules(&to_add)?;
+                self.delete_rules(&to_delete)?; 
                 Ok(())
             },
-            None => self.load_rules(rules)
-        } 
+            None => self.upsert_rules(&rules)
+        }? ; 
+        *guard = Some(rules) ; 
+        Ok(()) 
     }
 
-    fn upsert_rules(&mut self, rules: &Rules) -> Result<(), i32> {
+    fn upsert_rules(&self, rules: &Rules) -> Result<(), i32> {
         // Ingress IPv4
         for ip_net in &rules.ingress.blocked_ipv4 {
             let c_rule = c_ipv4_rule {
@@ -337,7 +278,7 @@ impl EPBFProgram {
         Ok(())
     }
 
-    fn delete_rules(&mut self, rules: Rules) -> Result<(), i32> {
+    fn delete_rules(&self, rules: &Rules) -> Result<(), i32> {
         // Ingress IPv4
         for ip_net in &rules.ingress.blocked_ipv4 {
             let c_rule = c_ipv4_rule {
@@ -416,9 +357,9 @@ impl EPBFProgram {
         Ok(())
     }
 
-    pub fn load_rules(&mut self, rules: Rules) -> Result<(), i32> {
+    pub fn load_rules(&self, rules: Rules) -> Result<(), i32> {
         self.upsert_rules(&rules)?;
-        self.current_rules = Some(rules);
+        *self.current_rules.lock().unwrap() = Some(rules);
         Ok(())
     }
 
@@ -428,7 +369,7 @@ impl EPBFProgram {
         match unsafe { poll_logs(self.handle, &mut event as *mut Event, ms.into()) } {
             ret if ret > 0 => Some(event),
             0 => None,
-            err => {dbg!(err); return None} ,
+            err => { return None } // todo: fix this later ,
         }
     }
 }

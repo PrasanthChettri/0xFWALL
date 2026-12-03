@@ -21,7 +21,7 @@ pub enum AppEvent {
     Shutdown,
 }
 
-pub async fn handle_reload(config: &AppConfig, handler: &Mutex<EPBFProgram>, tx: &log_writer::LogSender) {
+pub async fn handle_reload(config: &AppConfig, handler: Arc<EPBFProgram>, tx: &log_writer::LogSender) {
     let rules = match Rules::load_from_file(&config.rules_path) {
         Ok(rules) => rules,
         Err(_) => {
@@ -29,8 +29,7 @@ pub async fn handle_reload(config: &AppConfig, handler: &Mutex<EPBFProgram>, tx:
             return;
         }
     };
-    let mut h = handler.lock().unwrap();
-    match h.reload_rules(rules) {
+    match handler.reload_rules(rules) {
         Ok(_) => tx.write(String::from("reloaded rules")).await, 
         Err(_) => tx.write(String::from("rule reload failed")).await, 
     } ;
@@ -59,7 +58,7 @@ async fn main() {
         }
     };
 
-    let _handler: Arc<Mutex<EPBFProgram>> = match EPBFProgram::attach( &config.interface ) {
+    let _handler: Arc<EPBFProgram> = match EPBFProgram::attach( &config.interface ) {
         Ok(xdp) => xdp,
         Err(err) => {
             log_tx.write(format!("attach failed: {err}")).await;
@@ -69,7 +68,7 @@ async fn main() {
         }
     };
 
-    match _handler.lock().unwrap().load_rules(rules) {
+    match _handler.load_rules(rules) {
         Ok(_) => log_tx.write(String::from("loaded rules")).await, 
         Err(_) => {
             log_tx.write(String::from("failed to load rules")).await;
@@ -104,29 +103,27 @@ async fn main() {
     });
 
     let r_read = is_main_loop_running.clone();
-    let handler_clone = _handler.clone();
     
     // Clone the sender for the polling task
     let poll_tx = log_tx.clone(); 
+    let handler_clone_poll_task =  _handler.clone() ; 
     let poll_task = tokio::task::spawn_blocking(move || {
         while r_read.load(Ordering::SeqCst) {
             let log = {
-                let handler = handler_clone.lock().unwrap(); 
-                handler.poll_logs(50)
+                handler_clone_poll_task.poll_logs(50)
             };
             if let Some(log) = log {
                 poll_tx.try_write(log);
             }
         }
-        let mut handler = handler_clone.lock().unwrap(); 
-        handler.cleanup() ; 
     });
 
     // Central Event Loop
+    let handler_clone = _handler.clone(); 
     while let Some(event) = rx.recv().await {
         match event {
             AppEvent::ReloadConfig => {
-                handle_reload(&config, &_handler, &log_tx).await;
+                handle_reload(&config, handler_clone.clone(), &log_tx).await;
             }
             AppEvent::Shutdown => {
                 log_tx.write(String::from("Stopping service")).await;

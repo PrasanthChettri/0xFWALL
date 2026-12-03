@@ -9,17 +9,22 @@ fn main() {
         .unwrap()
         .to_string_lossy()
         .to_string();
-    //let c_lib_path = format!("{}/{}", parent_dir, "C/target") ; 
-    let c_lib_path = format!("{}/C/target", parent_dir)  ; 
-    dbg!(&c_lib_path) ; 
-    // Tell cargo to look for C libraries in the parent directory
+    let c_lib_path = format!("{}/C/target", parent_dir);
     println!("cargo:rustc-link-search=native={}", c_lib_path);
 
-    // Add the C header directory
-    //println!("cargo:rustc-link-search={}/include", c_lib_dir);
+    // Standard system library search paths
+    let standard_lib_paths = [
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/local/lib",
+        "/usr/lib",
+    ];
+    for path in standard_lib_paths {
+        if std::path::Path::new(path).exists() {
+            println!("cargo:rustc-link-search=native={}", path);
+        }
+    }
 
-    // Link against C library (adjust library name as needed)
-    // println!("cargo:rustc-link-lib=static=your_c_lib");
+    // Link against C loader library and libbpf
     println!("cargo:rustc-link-lib=static=loader");
     println!("cargo:rustc-link-lib=bpf");
 
