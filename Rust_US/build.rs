@@ -45,10 +45,11 @@ fn main() {
         .allowlist_type("conn_key")
         .allowlist_type("rule_action_t")
         .allowlist_type("rule_direction_t")
+        .allowlist_type("policy_t")
         // Functions
-        .allowlist_function("load_epbf|get_bpf_obj|cleanup|poll_logs|manage_.*_rule")
+        .allowlist_function("load_epbf|get_bpf_obj|cleanup|poll_logs|manage_.*_rule|manage_policy")
         // #define constants
-        .allowlist_var("MAX_BLOCKED_.*|RULE_ACTION_DROP|IPTYPE_.*|INGRESS_BLOCK.*|EGRESS_BLOCK.*|CONNTRACK_(NEW|SEEN)")
+        .allowlist_var("MAX_BLOCKED_.*|RULE_ACTION_DROP|IPTYPE_.*|INGRESS_BLOCK.*|EGRESS_BLOCK.*|CONNTRACK_(NEW|SEEN)|POLICY_.*")
         // RULE_ACTION_UPSERT instead of rule_action_t_RULE_ACTION_UPSERT
         .prepend_enum_name(false)
         .derive_default(true)
