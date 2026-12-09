@@ -271,3 +271,24 @@ int manage_port_rule(const struct port_rule_key *rk, rule_action_t action, rule_
     }
     return status;
 }
+
+int manage_policy(policy_t policy, rule_direction_t direction) {
+    if (!bm) return -1;
+
+    switch (direction) {
+        case RULE_DIRECTION_INGRESS:
+            if (!bm->ingress_skel || !bm->ingress_skel->bss) {
+                return -1;
+            }
+            bm->ingress_skel->bss->policy = policy;
+            return 0;
+        case RULE_DIRECTION_EGRESS:
+            if (!bm->egress_skel || !bm->egress_skel->bss) {
+                return -1;
+            }
+            bm->egress_skel->bss->policy = policy;
+            return 0;
+        default:
+            return -2;
+    }
+}

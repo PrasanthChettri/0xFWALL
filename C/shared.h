@@ -17,6 +17,12 @@
 #define MAX_BLOCKED_PORT 1024
 #define RULE_ACTION_DROP 1
 
+typedef enum {
+    POLICY_WHITELIST = 0,
+    POLICY_BLACKLIST = 1,
+} policy_t;
+
+
 // Ingress (XDP) Constants
 #define INGRESS_IPV4_RULE_MAP_ID ingress_ipv4_rule_table
 #define INGRESS_IPV6_RULE_MAP_ID ingress_ipv6_rule_table

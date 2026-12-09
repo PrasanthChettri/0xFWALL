@@ -5,3 +5,4 @@ target/
 *.skel.h
 blocked.log
 .env
+.venv/

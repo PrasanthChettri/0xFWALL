@@ -83,11 +83,36 @@ if [ "$DO_INSTALL" -eq 1 ]; then
         clang llvm \
         libbpf-dev libelf-dev zlib1g-dev \
         libclang-dev \
-        bpftool \
-        iproute2 make pkg-config \
+        iproute2 make pkg-config curl ca-certificates \
         python3 python3-pip python3-venv \
         || fail "apt-get install failed"
     pass "packages installed"
+
+    # Ubuntu has no standalone bpftool package; its linux-tools wrapper needs
+    # linux-tools-$(uname -r), which never exists for WSL or other custom
+    # kernels. Fall back to the upstream static release.
+    if ! bpftool version >/dev/null 2>&1; then
+        BPFTOOL_VER="v7.5.0"
+        case "$ARCH" in
+            x86_64)  BPFTOOL_ARCH=amd64 ;;
+            aarch64) BPFTOOL_ARCH=arm64 ;;
+            *)       BPFTOOL_ARCH="" ;;
+        esac
+        if [ -n "$BPFTOOL_ARCH" ]; then
+            TMP_BPFTOOL="$(mktemp -d)"
+            if curl -fsSL -o "$TMP_BPFTOOL/bpftool.tar.gz" \
+                 "https://github.com/libbpf/bpftool/releases/download/$BPFTOOL_VER/bpftool-$BPFTOOL_VER-$BPFTOOL_ARCH.tar.gz" &&
+               tar -xzf "$TMP_BPFTOOL/bpftool.tar.gz" -C "$TMP_BPFTOOL" &&
+               install -m 0755 "$TMP_BPFTOOL/bpftool" /usr/local/bin/bpftool; then
+                pass "bpftool $BPFTOOL_VER installed to /usr/local/bin (static upstream build)"
+            else
+                fail "could not download static bpftool $BPFTOOL_VER"
+            fi
+            rm -rf "$TMP_BPFTOOL"
+        else
+            fail "no static bpftool for $ARCH - build it from github.com/libbpf/bpftool"
+        fi
+    fi
 else
     step "Toolchain install skipped"
 fi
@@ -119,7 +144,11 @@ else
     fail "clang cannot target bpf - install the matching llvm package"
 fi
 
-if bpftool gen help 2>&1 | grep -q skeleton; then
+if ! bpftool version >/dev/null 2>&1; then
+    fail "bpftool is on PATH but does not run (Ubuntu's linux-tools wrapper with
+         no tools for kernel $(uname -r)?) - re-run without --check-only to
+         install the static build into /usr/local/bin"
+elif bpftool gen help 2>&1 | grep -q skeleton; then
     pass "bpftool gen skeleton available"
 else
     fail "this bpftool has no 'gen skeleton' - C/Makefile needs it"

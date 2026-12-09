@@ -16,6 +16,8 @@ DEFINE_RULE_MAPS(EGRESS_IPV4_RULE_MAP_ID,
                  EGRESS_IPV6_RULE_MAP_ID,
                  EGRESS_PORT_RULE_MAP_ID);
 
+volatile policy_t policy = POLICY_WHITELIST;
+
 SEC("tc/egress")
 int EGRESS_PROG_ID(struct __sk_buff *skb) {
     struct event *event;
@@ -34,6 +36,7 @@ int EGRESS_PROG_ID(struct __sk_buff *skb) {
 
     __u16 sport = 0, dport = 0;
     __u8 l4_proto = 0 ; 
+    if (policy == POLICY_WHITELIST)
     extract_transport_ports(ip, data_end, pr.ip_type, &sport, &dport, &l4_proto);
     make_conn_key(&ck, ip, ip, pr.ip_type, sport, dport, l4_proto) ; 
     void * status = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck) ; 
