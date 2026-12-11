@@ -15,7 +15,10 @@
 #define MAX_BLOCKED_IPV4 1024
 #define MAX_BLOCKED_IPV6 1024
 #define MAX_BLOCKED_PORT 1024
-#define RULE_ACTION_DROP 1
+typedef enum {
+    RULE_VERDICT_DROP = 1,
+    RULE_VERDICT_ALLOW = 0
+} rule_verdict_t ; 
 
 typedef enum {
     POLICY_WHITELIST = 0,

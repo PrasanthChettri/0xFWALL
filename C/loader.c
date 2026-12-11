@@ -194,14 +194,11 @@ int poll_logs(void *bpf_md, struct event *event, int ms) {
     return err;
 }
 
-struct rule_value rval = {
-    .action = RULE_ACTION_DROP,
-};
-
-
 // TODO : Too many branches for updation, can optimize it with specific functions and less instructions and check overhead
 // for now it is fine
-int manage_ipv4_rule(const struct ipv4_rule_key *rk, rule_action_t action, rule_direction_t direction) {
+int manage_ipv4_rule(
+    const struct ipv4_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
+) {
     if (!bm || !rk) {
         return -1;
     }
@@ -211,6 +208,7 @@ int manage_ipv4_rule(const struct ipv4_rule_key *rk, rule_action_t action, rule_
         return -1;
     }
 
+    struct rule_value rval = { .action = verdict };
     int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
@@ -225,7 +223,9 @@ int manage_ipv4_rule(const struct ipv4_rule_key *rk, rule_action_t action, rule_
     return status;
 }
 
-int manage_ipv6_rule(const struct ipv6_rule_key *rk, rule_action_t action, rule_direction_t direction) {
+int manage_ipv6_rule(
+    const struct ipv6_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
+) {
     if (!bm || !rk) {
         return -1;
     }
@@ -235,6 +235,7 @@ int manage_ipv6_rule(const struct ipv6_rule_key *rk, rule_action_t action, rule_
         return -1;
     }
 
+    struct rule_value rval = { .action = verdict };
     int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
@@ -249,7 +250,9 @@ int manage_ipv6_rule(const struct ipv6_rule_key *rk, rule_action_t action, rule_
     return status;
 }
 
-int manage_port_rule(const struct port_rule_key *rk, rule_action_t action, rule_direction_t direction) {
+int manage_port_rule(
+    const struct port_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
+) {
     if (!bm || !rk) {
         return -1;
     }
@@ -258,6 +261,8 @@ int manage_port_rule(const struct port_rule_key *rk, rule_action_t action, rule_
     if (fd <= 0) {
         return -1;
     }
+
+    struct rule_value rval = { .action = verdict };
     int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
