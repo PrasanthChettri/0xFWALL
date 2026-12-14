@@ -24,8 +24,8 @@ pub enum AppEvent {
 pub async fn handle_reload(config: &AppConfig, handler: Arc<EPBFProgram>, tx: &log_writer::LogSender) {
     let rules = match Rules::load_from_file(&config.rules_path) {
         Ok(rules) => rules,
-        Err(_) => {
-            tx.write(String::from("failed to reload rules")).await;
+        Err(e) => {
+            tx.write(format!("failed to reload rules: {e}")).await;
             return;
         }
     };
@@ -50,8 +50,8 @@ async fn main() {
 
     let rules = match Rules::load_from_file(&config.rules_path) {
         Ok(rules) => rules,
-        Err(_) => {
-            log_tx.write(String::from("failed to load rules, exiting")).await;
+        Err(e) => {
+            log_tx.write(format!("failed to load rules, exiting: {e}")).await;
             drop(log_tx); 
             let _ = log_worker.shutdown().await;
             return;

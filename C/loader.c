@@ -208,7 +208,7 @@ int manage_ipv4_rule(
         return -1;
     }
 
-    struct rule_value rval = { .action = verdict };
+    struct rule_value rval = { .verdict = verdict };
     int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
@@ -235,7 +235,7 @@ int manage_ipv6_rule(
         return -1;
     }
 
-    struct rule_value rval = { .action = verdict };
+    struct rule_value rval = { .verdict = verdict };
     int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
@@ -262,7 +262,7 @@ int manage_port_rule(
         return -1;
     }
 
-    struct rule_value rval = { .action = verdict };
+    struct rule_value rval = { .verdict = verdict };
     int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
@@ -282,16 +282,16 @@ int manage_policy(policy_t policy, rule_direction_t direction) {
 
     switch (direction) {
         case RULE_DIRECTION_INGRESS:
-            if (!bm->ingress_skel || !bm->ingress_skel->bss) {
+            if (!bm->ingress_skel || !bm->ingress_skel->data) {
                 return -1;
             }
-            bm->ingress_skel->bss->policy = policy;
+            bm->ingress_skel->data->policy = policy;
             return 0;
         case RULE_DIRECTION_EGRESS:
-            if (!bm->egress_skel || !bm->egress_skel->bss) {
+            if (!bm->egress_skel || !bm->egress_skel->data) {
                 return -1;
             }
-            bm->egress_skel->bss->policy = policy;
+            bm->egress_skel->data->policy = policy;
             return 0;
         default:
             return -2;

@@ -21,8 +21,8 @@ typedef enum {
 } rule_verdict_t ; 
 
 typedef enum {
-    POLICY_WHITELIST = 0,
-    POLICY_BLACKLIST = 1,
+    POLICY_DEFAULT_ALLOW = 0,
+    POLICY_DEFAULT_DENY = 1,
 } policy_t;
 
 
@@ -105,7 +105,7 @@ struct ipv4_rule_key {
 };
 
 struct rule_value {
-    __u8 action;
+    __u8 verdict; /* rule_verdict_t, stored as __u8 to keep the map value 1 byte */
 };
 
 struct port_rule_key {

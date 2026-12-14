@@ -14,7 +14,7 @@ DEFINE_RULE_MAPS(INGRESS_IPV4_RULE_MAP_ID,
                  INGRESS_IPV6_RULE_MAP_ID,
                  INGRESS_PORT_RULE_MAP_ID);
 
-volatile policy_t policy = POLICY_WHITELIST;
+volatile policy_t policy = POLICY_DEFAULT_DENY;
 
 SEC("xdp")
 int INGRESS_PROG_ID(struct xdp_md *ctx)

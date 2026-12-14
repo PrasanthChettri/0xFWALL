@@ -56,14 +56,14 @@
     ({                                                                         \
         struct ipv4_rule_key _k4 = { .prefixlen = 32, .addr = (_addr) };      \
         struct rule_value *_rv = bpf_map_lookup_elem(&(map), &_k4);          \
-        (_rv && _rv->action == RULE_ACTION_DROP) ? 1 : 0;                    \
+        (_rv && _rv->verdict == RULE_VERDICT_DROP) ? 1 : 0;                    \
     })
  
 #define CHECK_IP6_BLOCKLIST(map, _addr)                                        \
     ({                                                                         \
         struct ipv6_rule_key _k6 = { .prefixlen = 128, .addr = (_addr) };     \
         struct rule_value *_rv = bpf_map_lookup_elem(&(map), &_k6);          \
-        (_rv && _rv->action == RULE_ACTION_DROP) ? 1 : 0;                    \
+        (_rv && _rv->verdict == RULE_VERDICT_DROP) ? 1 : 0;                    \
     })
 
 #define CHECK_IP_BLOCKLIST(ip, ip_type, ipv4_map, ipv6_map, field)            \
@@ -84,7 +84,7 @@
         struct port_rule_key _kp = { .port = (_port) };                       \
         if (l4_proto == IPPROTO_TCP || l4_proto == IPPROTO_UDP ) {            \
             struct rule_value *_rv = bpf_map_lookup_elem(&(map), &_kp);          \
-            if (_rv && _rv->action == RULE_ACTION_DROP) _res = 1;              \
+            if (_rv && _rv->verdict == RULE_VERDICT_DROP) _res = 1;              \
         }                                                                   \
         _res;                                                                  \
     })
