@@ -20,7 +20,6 @@ volatile policy_t policy = POLICY_DEFAULT_DENY;
 
 SEC("tc/egress")
 int EGRESS_PROG_ID(struct __sk_buff *skb) {
-    struct event *event;
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
 
@@ -36,25 +35,27 @@ int EGRESS_PROG_ID(struct __sk_buff *skb) {
 
     __u16 sport = 0, dport = 0;
     __u8 l4_proto = 0 ; 
-    if (policy == POLICY_DEFAULT_DENY)
     extract_transport_ports(ip, data_end, pr.ip_type, &sport, &dport, &l4_proto);
-    make_conn_key(&ck, ip, ip, pr.ip_type, sport, dport, l4_proto) ; 
-    void * status = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck) ; 
+    make_conn_key(&ck, ip, ip, pr.ip_type, sport, dport, l4_proto) ;
+    void * status = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck) ;
+    __u8 established = status && *((__u8 *)status) == CONNTRACK_SEEN;
 
-    if(status && *((__u8*)status) == CONNTRACK_SEEN) {
-        return TC_ACT_OK ; 
+    const rule_verdict_t ip_verdict = LOOKUP_IP_VERDICT(ip, pr.ip_type,
+                                           EGRESS_IPV4_RULE_MAP_ID,
+                                           EGRESS_IPV6_RULE_MAP_ID, daddr);
+    const rule_verdict_t port_verdict = LOOKUP_PORT_VERDICT(EGRESS_PORT_RULE_MAP_ID, dport, l4_proto);
+
+    /* Read the policy once: userspace can change it at any moment, and the
+     * decision and the logged reason must agree. */
+    const policy_t cur_policy = policy;
+
+    const block_cause_t cause = block_cause(ip_verdict, port_verdict, established, cur_policy);
+    if (cause != BLOCK_CAUSE_NONE) {
+        send_event(ip, pr.ip_type, sport, dport, l4_proto, cause,
+                   PACK_REASON(ip_verdict, port_verdict, cur_policy), EGRESS_BLOCKED_EVENT);
+        return TC_ACT_SHOT;
     }
 
-    __u8 is_ip_blocked = LOOKUP_IP_VERDICT(ip, pr.ip_type,
-                                       EGRESS_IPV4_RULE_MAP_ID,
-                                       EGRESS_IPV6_RULE_MAP_ID, daddr) == RULE_VERDICT_DROP;
-    __u8 is_port_blocked = LOOKUP_PORT_VERDICT(EGRESS_PORT_RULE_MAP_ID, dport, l4_proto) == RULE_VERDICT_DROP;
-    if (is_ip_blocked | is_port_blocked) {
-        send_event(ip, pr.ip_type, sport, dport, l4_proto,
-            is_ip_blocked, EGRESS_BLOCKED_EVENT);
-        return TC_ACT_SHOT; // Drop packet in TC
-    }
-
-    return TC_ACT_OK; // Pass packet in TC
+    return TC_ACT_OK;
 }
 char LICENSE[] SEC("license") = "GPL";

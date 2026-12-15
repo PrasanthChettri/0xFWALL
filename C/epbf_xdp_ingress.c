@@ -40,31 +40,22 @@ int INGRESS_PROG_ID(struct xdp_md *ctx)
 
     struct conn_key ck ; 
     make_conn_key(&ck, ip, ip, pr.ip_type, sport, dport, l4_proto) ; 
-    void* status = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck) ; 
-
-    if(status && *((__u8*)status) == CONNTRACK_SEEN) {
-        return XDP_PASS ; 
-    }
+    void* status = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck) ;
+    __u8 established = status && *((__u8 *)status) == CONNTRACK_SEEN;
 
     const rule_verdict_t ip_verdict = LOOKUP_IP_VERDICT(ip, pr.ip_type,
                                            INGRESS_IPV4_RULE_MAP_ID,
-                                           INGRESS_IPV6_RULE_MAP_ID, saddr)  ; 
+                                           INGRESS_IPV6_RULE_MAP_ID, saddr);
+    const rule_verdict_t port_verdict = LOOKUP_PORT_VERDICT(INGRESS_PORT_RULE_MAP_ID, dport, l4_proto);
 
-    const rule_verdict_t port_verdict = LOOKUP_PORT_VERDICT(INGRESS_PORT_RULE_MAP_ID, dport, l4_proto) ; 
-    // if any of these are drop you drop the packet
-    if (port_verdict == RULE_VERDICT_DROP || ip_verdict == RULE_VERDICT_DROP) 
-        return XDP_DROP ; 
-    // if ip verdict is allow you check the port verdit
-    else if (ip_verdict == RULE_VERDICT_ALLOW && port_verdict == RULE_VERDICT_ALLOW) 
-        return XDP_PASS ; 
-    else if (ip_verdict == RULE_VERDICT_ALLOW && policy == POLICY_DEFAULT_DENY) 
-        return XDP_DROP ; 
-     else if (ip_verdict == )
+    /* Read the policy once: userspace can change it at any moment, and the
+     * decision and the logged reason must agree. */
+    const policy_t cur_policy = policy;
 
-
-    if (is_ip_blocked | is_port_blocked) {
-        send_event(ip, pr.ip_type, sport, dport, l4_proto,
-                   is_ip_blocked, INGRESS_BLOCKED_EVENT);
+    const block_cause_t cause = block_cause(ip_verdict, port_verdict, established, cur_policy);
+    if (cause != BLOCK_CAUSE_NONE) {
+        send_event(ip, pr.ip_type, sport, dport, l4_proto, cause,
+                   PACK_REASON(ip_verdict, port_verdict, cur_policy), INGRESS_BLOCKED_EVENT);
         return XDP_DROP;
     }
 

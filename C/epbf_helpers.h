@@ -182,16 +182,18 @@ extract_transport_ports(void *ip_hdr, void *data_end, int ip_type,
 }
 
 static __always_inline void
-fill_event(struct event *ev, 
+fill_event(struct event *ev,
            void *ip, int ip_type,
            __u16 sport, __u16 dport, __u8 protocol,
-           __u8 is_ip_blocked, __u8 event_type)
+           __u8 cause, __u8 reason, __u8 event_type)
 {
-    ev->id         = ev->id = bpf_ktime_get_ns();
+    ev->id         = bpf_ktime_get_ns();
     ev->ip_type    = ip_type;
     ev->src_port   = sport;
     ev->dst_port   = dport;
     ev->protocol   = protocol;
+    ev->cause      = cause;
+    ev->reason     = reason;
     ev->event_type = event_type;
 
     if (ip_type == IPTYPE_IPV4) {
@@ -200,13 +202,6 @@ fill_event(struct event *ev,
         ev->src_ip[1] = ev->src_ip[2] = ev->src_ip[3] = 0;
         ev->dst_ip[0] = ip4->daddr;
         ev->dst_ip[1] = ev->dst_ip[2] = ev->dst_ip[3] = 0;
-        ev->reason = is_ip_blocked
-            ? (event_type == EGRESS_BLOCKED_EVENT
-                ? EGRESS_BLOCK_REASON_DST_IPV4
-                : INGRESS_BLOCK_REASON_SRC_IPV4)
-            : (event_type == EGRESS_BLOCKED_EVENT
-                ? EGRESS_BLOCK_REASON_DST_PORT
-                : INGRESS_BLOCK_REASON_SRC_PORT);
     } else {
         struct ipv6hdr *ip6 = (struct ipv6hdr *)ip;
         #pragma unroll
@@ -214,29 +209,23 @@ fill_event(struct event *ev,
             ev->src_ip[i] = ip6->saddr.s6_addr32[i];
             ev->dst_ip[i] = ip6->daddr.s6_addr32[i];
         }
-        ev->reason = is_ip_blocked
-            ? (event_type == EGRESS_BLOCKED_EVENT
-                ? EGRESS_BLOCK_REASON_DST_IPV6
-                : INGRESS_BLOCK_REASON_SRC_IPV6)
-            : (event_type == EGRESS_BLOCKED_EVENT
-                ? EGRESS_BLOCK_REASON_DST_PORT
-                : INGRESS_BLOCK_REASON_SRC_PORT);
     }
 }
 
-#define send_event(ip, ip_type,                            \
-                   sport, dport, protocol,                             \
-                   is_ip_blocked, event_type)                          \
-    do {                                                               \
-        struct event *_ev = bpf_ringbuf_reserve(                       \
-                &EVENT_LOG_MAP_ID, sizeof(*_ev), 0);                   \
-        if (_ev) {                                                      \
-            fill_event(_ev, ip, ip_type,                \
-                       sport, dport, protocol,                         \
-                       is_ip_blocked, event_type);                     \
-            bpf_ringbuf_submit(_ev, 0);                                \
-        }                                                              \
+/* Log a dropped packet. `cause` is what block_cause() returned, `reason` the
+ * PACK_REASON() of its inputs (both in shared.h). */
+#define send_event(ip, ip_type, sport, dport, protocol,                        \
+                   cause, reason, event_type)                                  \
+    do {                                                                       \
+        struct event *_ev = bpf_ringbuf_reserve(&EVENT_LOG_MAP_ID,             \
+                                                sizeof(*_ev), 0);              \
+        if (_ev) {                                                             \
+            fill_event(_ev, ip, ip_type, sport, dport, protocol,               \
+                       cause, reason, event_type);                             \
+            bpf_ringbuf_submit(_ev, 0);                                        \
+        }                                                                      \
     } while (0)
+
 
 struct parse_result {
     __s8  protocol;

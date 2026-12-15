@@ -131,3 +131,6 @@ impl RuleSet {
 fn diff_set<T: Eq + Hash + Clone>(current: &HashSet<T>, new: &HashSet<T>) -> (HashSet<T>, HashSet<T>) {
     (new.difference(current).cloned().collect(), current.difference(new).cloned().collect())
 }
+
+#[cfg(test)]
+mod tests;

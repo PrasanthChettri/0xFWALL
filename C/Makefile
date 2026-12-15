@@ -40,8 +40,15 @@ $(LIBLOADER): loader.c loader.h shared.h $(SKELS)
 	$(AR) rcs $@ $(TARGET_DIR)/loader.o
 	rm $(TARGET_DIR)/loader.o
 
+# Userspace unit tests for the pure logic in shared.h (no root, no BPF)
+test: $(TARGET_DIR)/test_shared
+	$(TARGET_DIR)/test_shared
+
+$(TARGET_DIR)/test_shared: tests/test_shared.c shared.h | $(TARGET_DIR)
+	$(CLANG) -O2 -g -Wall -Wextra -Werror -I. $< -o $@
+
 # Clean target
 clean:
 	rm -rf $(TARGET_DIR)
 
-.PHONY: all clean
+.PHONY: all clean test
