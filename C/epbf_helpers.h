@@ -49,44 +49,48 @@
  * The verifier requires map references to appear literally in the compiled
  * unit, so these must be macros rather than functions.
  *
+ * Each one evaluates to a rule_verdict_t: the verdict stored for the matching
+ * rule (RULE_VERDICT_DROP / RULE_VERDICT_ALLOW), or RULE_VERDICT_NONE when no
+ * rule matches.
+ *
  * Usage:
- *   if (CHECK_IP4_BLOCKLIST(my_ipv4_map, addr)) { ... }
+ *   if (LOOKUP_IP4_VERDICT(my_ipv4_map, addr) == RULE_VERDICT_DROP) { ... }
  */
-#define CHECK_IP4_BLOCKLIST(map, _addr)                                        \
+#define LOOKUP_IP4_VERDICT(map, _addr)                                         \
     ({                                                                         \
         struct ipv4_rule_key _k4 = { .prefixlen = 32, .addr = (_addr) };      \
         struct rule_value *_rv = bpf_map_lookup_elem(&(map), &_k4);          \
-        (_rv && _rv->verdict == RULE_VERDICT_DROP) ? 1 : 0;                    \
+        _rv ? _rv->verdict : RULE_VERDICT_NONE;                                \
     })
- 
-#define CHECK_IP6_BLOCKLIST(map, _addr)                                        \
+
+#define LOOKUP_IP6_VERDICT(map, _addr)                                         \
     ({                                                                         \
         struct ipv6_rule_key _k6 = { .prefixlen = 128, .addr = (_addr) };     \
         struct rule_value *_rv = bpf_map_lookup_elem(&(map), &_k6);          \
-        (_rv && _rv->verdict == RULE_VERDICT_DROP) ? 1 : 0;                    \
+        _rv ? _rv->verdict : RULE_VERDICT_NONE;                                \
     })
 
-#define CHECK_IP_BLOCKLIST(ip, ip_type, ipv4_map, ipv6_map, field)            \
+#define LOOKUP_IP_VERDICT(ip, ip_type, ipv4_map, ipv6_map, field)             \
 ({                                                                  \
-    __u8 _blocked = 0;                                             \
+    __u8 _verdict = RULE_VERDICT_NONE;                             \
     if ((ip_type) == IPTYPE_IPV4)                                  \
-        _blocked = CHECK_IP4_BLOCKLIST(ipv4_map,                   \
+        _verdict = LOOKUP_IP4_VERDICT(ipv4_map,                    \
                         ((struct iphdr *)(ip))->field);             \
     else if ((ip_type) == IPTYPE_IPV6)                             \
-        _blocked = CHECK_IP6_BLOCKLIST(ipv6_map,                   \
+        _verdict = LOOKUP_IP6_VERDICT(ipv6_map,                    \
                         ((struct ipv6hdr *)(ip))->field);           \
-    _blocked;                                                       \
+    _verdict;                                                       \
 })
- 
-#define CHECK_PORT_BLOCKLIST(map, _port, l4_proto)                               \
+
+#define LOOKUP_PORT_VERDICT(map, _port, l4_proto)                                \
     ({                                                                         \
-        __u8 _res = 0;                                                         \
+        __u8 _verdict = RULE_VERDICT_NONE;                                     \
         struct port_rule_key _kp = { .port = (_port) };                       \
         if (l4_proto == IPPROTO_TCP || l4_proto == IPPROTO_UDP ) {            \
             struct rule_value *_rv = bpf_map_lookup_elem(&(map), &_kp);          \
-            if (_rv && _rv->verdict == RULE_VERDICT_DROP) _res = 1;              \
+            if (_rv) _verdict = _rv->verdict;                                  \
         }                                                                   \
-        _res;                                                                  \
+        _verdict;                                                              \
     })
 
 static __always_inline int

@@ -17,8 +17,9 @@
 #define MAX_BLOCKED_PORT 1024
 typedef enum {
     RULE_VERDICT_DROP = 1,
-    RULE_VERDICT_ALLOW = 0
-} rule_verdict_t ; 
+    RULE_VERDICT_ALLOW = 0,
+    RULE_VERDICT_NONE = 2   /* no rule matched; returned by lookups, never stored in a map */
+} rule_verdict_t ;
 
 typedef enum {
     POLICY_DEFAULT_ALLOW = 0,

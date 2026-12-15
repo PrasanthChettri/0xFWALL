@@ -45,10 +45,10 @@ int EGRESS_PROG_ID(struct __sk_buff *skb) {
         return TC_ACT_OK ; 
     }
 
-    __u8 is_ip_blocked = CHECK_IP_BLOCKLIST(ip, pr.ip_type,
-                                        EGRESS_IPV4_RULE_MAP_ID,
-                                        EGRESS_IPV6_RULE_MAP_ID, daddr);
-    __u8 is_port_blocked = CHECK_PORT_BLOCKLIST(EGRESS_PORT_RULE_MAP_ID, dport, l4_proto) ; 
+    __u8 is_ip_blocked = LOOKUP_IP_VERDICT(ip, pr.ip_type,
+                                       EGRESS_IPV4_RULE_MAP_ID,
+                                       EGRESS_IPV6_RULE_MAP_ID, daddr) == RULE_VERDICT_DROP;
+    __u8 is_port_blocked = LOOKUP_PORT_VERDICT(EGRESS_PORT_RULE_MAP_ID, dport, l4_proto) == RULE_VERDICT_DROP;
     if (is_ip_blocked | is_port_blocked) {
         send_event(ip, pr.ip_type, sport, dport, l4_proto,
             is_ip_blocked, EGRESS_BLOCKED_EVENT);

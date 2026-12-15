@@ -46,10 +46,21 @@ int INGRESS_PROG_ID(struct xdp_md *ctx)
         return XDP_PASS ; 
     }
 
-    __u8 is_ip_blocked = CHECK_IP_BLOCKLIST(ip, pr.ip_type,
-                                            INGRESS_IPV4_RULE_MAP_ID,
-                                            INGRESS_IPV6_RULE_MAP_ID, saddr);
-    __u8 is_port_blocked = CHECK_PORT_BLOCKLIST(INGRESS_PORT_RULE_MAP_ID, dport, l4_proto);
+    const rule_verdict_t ip_verdict = LOOKUP_IP_VERDICT(ip, pr.ip_type,
+                                           INGRESS_IPV4_RULE_MAP_ID,
+                                           INGRESS_IPV6_RULE_MAP_ID, saddr)  ; 
+
+    const rule_verdict_t port_verdict = LOOKUP_PORT_VERDICT(INGRESS_PORT_RULE_MAP_ID, dport, l4_proto) ; 
+    // if any of these are drop you drop the packet
+    if (port_verdict == RULE_VERDICT_DROP || ip_verdict == RULE_VERDICT_DROP) 
+        return XDP_DROP ; 
+    // if ip verdict is allow you check the port verdit
+    else if (ip_verdict == RULE_VERDICT_ALLOW && port_verdict == RULE_VERDICT_ALLOW) 
+        return XDP_PASS ; 
+    else if (ip_verdict == RULE_VERDICT_ALLOW && policy == POLICY_DEFAULT_DENY) 
+        return XDP_DROP ; 
+     else if (ip_verdict == )
+
 
     if (is_ip_blocked | is_port_blocked) {
         send_event(ip, pr.ip_type, sport, dport, l4_proto,

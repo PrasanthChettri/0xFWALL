@@ -6,3 +6,4 @@ target/
 blocked.log
 .env
 .venv/
+CLAUDE.md
