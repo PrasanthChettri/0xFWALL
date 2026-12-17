@@ -1,4 +1,4 @@
-name: Rust
+name: CI
 
 on:
   push:
@@ -8,15 +8,44 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  BPFTOOL_VERSION: v7.5.0
 
 jobs:
-  build:
-
-    runs-on: ubuntu-latest
-
+  build-and-test:
+    # 24.04 for libbpf >= 1.3: loader.c attaches egress with
+    # bpf_program__attach_tcx, which 22.04's libbpf 0.5 does not have.
+    runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v4
-    - name: Build
-      run: cargo build --verbose
-    - name: Run tests
-      run: cargo test --verbose
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm libbpf-dev libelf-dev zlib1g-dev libclang-dev
+
+      # Ubuntu's bpftool is a linux-tools wrapper for the running kernel, and
+      # the runner's kernel has no matching package. Use the static upstream
+      # build, as tests/bootstrap_env.sh does.
+      - name: Install bpftool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bpftool.tar.gz" \
+            "https://github.com/libbpf/bpftool/releases/download/${BPFTOOL_VERSION}/bpftool-${BPFTOOL_VERSION}-amd64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/bpftool.tar.gz" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/bpftool" /usr/local/bin/bpftool
+          bpftool version
+
+      - name: Build eBPF objects, skeletons and libloader.a
+        run: make -C C
+
+      # No root needed for anything below: the C tests exercise the pure logic
+      # in shared.h, and the Rust tests never load a BPF program. The E2E suite
+      # (tests/e2e) needs root and network namespaces, so it runs locally.
+      - name: C unit tests (block_cause, PACK_REASON, conntrack)
+        run: make -C C test
+
+      - name: Rust build, format check and unit tests
+        working-directory: Rust_US
+        run: |
+          cargo build --locked
+          cargo fmt --check
+          cargo test --locked
