@@ -7,3 +7,5 @@ blocked.log
 .env
 .venv/
 CLAUDE.md
+__pycache__/
+.pytest_cache/
