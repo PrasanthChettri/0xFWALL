@@ -29,16 +29,18 @@ int EGRESS_PROG_ID(struct __sk_buff *skb) {
 
     void *ip = data + sizeof(*eth);
     struct parse_result pr = parse_ip(ip, data_end, eth->h_proto);
-    struct conn_key ck ; 
-    if(pr.protocol == -1) 
-        return TC_ACT_OK ;  // change this 
+    if (pr.protocol == -1)
+        return TC_ACT_OK;   /* not IPv4/IPv6 (ARP, ...): not ours to filter */
 
     __u16 sport = 0, dport = 0;
-    __u8 l4_proto = 0 ; 
+    __u8 l4_proto = 0;
     extract_transport_ports(ip, data_end, pr.ip_type, &sport, &dport, &l4_proto);
-    make_conn_key(&ck, ip, ip, pr.ip_type, sport, dport, l4_proto) ;
-    void * status = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck) ;
-    __u8 established = status && *((__u8 *)status) == CONNTRACK_SEEN;
+
+    const __u64 now = bpf_ktime_get_ns();
+    struct conn_key ck;
+    make_conn_key(&ck, ip, pr.ip_type, sport, dport, l4_proto);
+    struct conn_state *st = bpf_map_lookup_elem(&CONNTRACK_MAP, &ck);
+    const __u8 established = st && ct_is_live(st->last_seen_ns, now, l4_proto);
 
     const rule_verdict_t ip_verdict = LOOKUP_IP_VERDICT(ip, pr.ip_type,
                                            EGRESS_IPV4_RULE_MAP_ID,
@@ -56,6 +58,8 @@ int EGRESS_PROG_ID(struct __sk_buff *skb) {
         return TC_ACT_SHOT;
     }
 
+    /* Only a packet that gets through opens or refreshes its flow. */
+    ct_record(&ck, st, now);
     return TC_ACT_OK;
 }
 char LICENSE[] SEC("license") = "GPL";

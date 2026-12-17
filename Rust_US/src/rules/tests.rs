@@ -49,7 +49,9 @@ fn missing_fields_mean_empty_lists_and_default_deny() {
 
 #[test]
 fn default_policy_is_read_per_direction() {
-    let rules = parse(r#"{ "ingress": { "default_policy": "allow" }, "egress": { "default_policy": "deny" } }"#);
+    let rules = parse(
+        r#"{ "ingress": { "default_policy": "allow" }, "egress": { "default_policy": "deny" } }"#,
+    );
     assert_eq!(rules.ingress.default_policy, DefaultPolicy::Allow);
     assert_eq!(rules.egress.default_policy, DefaultPolicy::Deny);
 }
@@ -58,7 +60,10 @@ fn default_policy_is_read_per_direction() {
 fn default_policy_rejects_unknown_and_wrong_case_values() {
     for bad in ["drop", "Allow", "DENY", ""] {
         let json = format!(r#"{{ "ingress": {{ "default_policy": "{bad}" }}, "egress": {{}} }}"#);
-        assert!(serde_json::from_str::<Rules>(&json).is_err(), "{bad:?} was accepted");
+        assert!(
+            serde_json::from_str::<Rules>(&json).is_err(),
+            "{bad:?} was accepted"
+        );
     }
 }
 
@@ -113,7 +118,10 @@ fn malformed_entries_are_rejected() {
         r#"{ "ingress": { "blocked_ports": [65536] }, "egress": {} }"#,
         r#"{ "ingress": {} }"#, // a direction is missing
     ] {
-        assert!(serde_json::from_str::<Rules>(bad).is_err(), "accepted: {bad}");
+        assert!(
+            serde_json::from_str::<Rules>(bad).is_err(),
+            "accepted: {bad}"
+        );
     }
 }
 
@@ -158,7 +166,10 @@ fn validate_reports_every_list_with_a_conflict() {
         }"#,
     );
     let err = rules.egress.validate("egress").unwrap_err();
-    assert!(err.starts_with("egress: entries in both blocked and allowed"), "{err}");
+    assert!(
+        err.starts_with("egress: entries in both blocked and allowed"),
+        "{err}"
+    );
     assert!(err.contains("ipv4 [10.0.0.1/32]"), "{err}");
     assert!(err.contains("ipv6 [2001:db8::1/128]"), "{err}");
     assert!(err.contains("ports [22]"), "{err}");
@@ -198,7 +209,10 @@ fn load_from_file_reads_a_valid_file() {
 #[test]
 fn load_from_file_names_the_missing_file() {
     let err = Rules::load_from_file("/nonexistent/0xfwall/rules.json").unwrap_err();
-    assert!(err.starts_with("/nonexistent/0xfwall/rules.json: "), "{err}");
+    assert!(
+        err.starts_with("/nonexistent/0xfwall/rules.json: "),
+        "{err}"
+    );
 }
 
 #[test]
@@ -208,10 +222,12 @@ fn load_from_file_rejects_bad_json() {
 
 #[test]
 fn load_from_file_rejects_conflicts_in_either_direction() {
-    let ingress = load(r#"{ "ingress": { "blocked_ports": [22], "allowed_ports": [22] }, "egress": {} }"#);
+    let ingress =
+        load(r#"{ "ingress": { "blocked_ports": [22], "allowed_ports": [22] }, "egress": {} }"#);
     assert!(ingress.unwrap_err().starts_with("ingress: "));
 
-    let egress = load(r#"{ "ingress": {}, "egress": { "blocked_ports": [22], "allowed_ports": [22] } }"#);
+    let egress =
+        load(r#"{ "ingress": {}, "egress": { "blocked_ports": [22], "allowed_ports": [22] } }"#);
     assert!(egress.unwrap_err().starts_with("egress: "));
 }
 
@@ -274,8 +290,12 @@ fn diff_moves_an_entry_from_blocked_to_allowed() {
 /// last, the kernel ends up with the new policy.
 #[test]
 fn diff_carries_the_new_policy_in_both_halves() {
-    let current = parse(r#"{ "ingress": { "default_policy": "deny" }, "egress": { "default_policy": "allow" } }"#);
-    let new = parse(r#"{ "ingress": { "default_policy": "allow" }, "egress": { "default_policy": "deny" } }"#);
+    let current = parse(
+        r#"{ "ingress": { "default_policy": "deny" }, "egress": { "default_policy": "allow" } }"#,
+    );
+    let new = parse(
+        r#"{ "ingress": { "default_policy": "allow" }, "egress": { "default_policy": "deny" } }"#,
+    );
     let (add, delete) = Rules::get_diff(&current, &new);
 
     assert_eq!(add.ingress.default_policy, DefaultPolicy::Allow);

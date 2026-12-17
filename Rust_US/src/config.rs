@@ -11,8 +11,11 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, i32> {
-        let content = fs::read_to_string(path).map_err(|_| -1)?;
-        serde_yaml::from_str(&content).map_err(|_| -1)
+    /// Read and parse `config.yaml`. The error says why (I/O or YAML), like
+    /// `Rules::load_from_file`.
+    pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, String> {
+        let path = path.as_ref();
+        let content = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_yaml::from_str(&content).map_err(|e| format!("{}: {e}", path.display()))
     }
 }

@@ -20,6 +20,10 @@ impl From<DefaultPolicy> for policy_t {
     }
 }
 
+/// How many events one `poll_logs` call can return. The ring buffer keeps the
+/// rest for the next call, so this bounds latency, not what gets logged.
+const POLL_BATCH: usize = 64;
+
 pub struct EPBFProgram {
     handle: *mut bpf_metadata,
     current_rules: Mutex<Option<Rules>>,
@@ -54,7 +58,10 @@ impl EPBFProgram {
             return Err(err);
         }
         let handle = unsafe { get_bpf_obj() };
-        Ok(Arc::new(Self { handle, current_rules: Mutex::new(None) }))
+        Ok(Arc::new(Self {
+            handle,
+            current_rules: Mutex::new(None),
+        }))
     }
 
     pub fn reload_rules(&self, rules: Rules) -> Result<(), i32> {
@@ -84,14 +91,17 @@ impl EPBFProgram {
     }
 
     fn apply_rules(&self, rules: &Rules, action: rule_action_t) -> Result<(), i32> {
-        for (set, dir) in [(&rules.ingress, RULE_DIRECTION_INGRESS), (&rules.egress, RULE_DIRECTION_EGRESS)] {
+        for (set, dir) in [
+            (&rules.ingress, RULE_DIRECTION_INGRESS),
+            (&rules.egress, RULE_DIRECTION_EGRESS),
+        ] {
             apply_ipv4(&set.blocked_ipv4, RULE_VERDICT_DROP, action, dir)?;
             apply_ipv4(&set.allowed_ipv4, RULE_VERDICT_ALLOW, action, dir)?;
 
             apply_ipv6(&set.blocked_ipv6, RULE_VERDICT_DROP, action, dir)?;
             apply_ipv6(&set.allowed_ipv6, RULE_VERDICT_ALLOW, action, dir)?;
 
-            check ( unsafe { manage_policy(set.default_policy.into(),  dir) })?;
+            check(unsafe { manage_policy(set.default_policy.into(), dir) })?;
 
             apply_ports(&set.blocked_ports, RULE_VERDICT_DROP, action, dir)?;
             apply_ports(&set.allowed_ports, RULE_VERDICT_ALLOW, action, dir)?;
@@ -99,18 +109,34 @@ impl EPBFProgram {
         Ok(())
     }
 
-    pub fn poll_logs(&self, ms: u16) -> Option<Event> {
-        let mut event = Event::default();
+    /// Wait up to `ms` for block events and hand each one to `on_event`.
+    /// Returns how many there were, or the negative errno the C loader
+    /// reported. At most `POLL_BATCH` events come back per call; the rest stay
+    /// in the ring buffer for the next one.
+    pub fn poll_logs(&self, ms: u16, mut on_event: impl FnMut(Event)) -> Result<usize, i32> {
+        let mut batch = [Event::default(); POLL_BATCH];
 
-        match unsafe { poll_logs(self.handle.cast(), &mut event, ms.into()) } {
-            ret if ret > 0 => Some(event),
-            _ => None, // TODO: surface poll errors (ret < 0) instead of treating them as "no event"
-        }
+        let ret = unsafe {
+            poll_logs(
+                self.handle.cast(),
+                batch.as_mut_ptr(),
+                POLL_BATCH as i32,
+                ms.into(),
+            )
+        };
+        let n = usize::try_from(ret).map_err(|_| ret)?;
+        batch[..n].iter().copied().for_each(&mut on_event);
+        Ok(n)
     }
 }
 
 /// Upsert or delete one set of IPv4 networks in the `dir` map with `verdict`.
-fn apply_ipv4(nets: &HashSet<Ipv4Net>, verdict: rule_verdict_t, action: rule_action_t, dir: rule_direction_t) -> Result<(), i32> {
+fn apply_ipv4(
+    nets: &HashSet<Ipv4Net>,
+    verdict: rule_verdict_t,
+    action: rule_action_t,
+    dir: rule_direction_t,
+) -> Result<(), i32> {
     for ip_net in nets {
         let key = ipv4_rule_key {
             prefixlen: ip_net.prefix_len() as u32,
@@ -122,12 +148,21 @@ fn apply_ipv4(nets: &HashSet<Ipv4Net>, verdict: rule_verdict_t, action: rule_act
 }
 
 /// Upsert or delete one set of IPv6 networks in the `dir` map with `verdict`.
-fn apply_ipv6(nets: &HashSet<Ipv6Net>, verdict: rule_verdict_t, action: rule_action_t, dir: rule_direction_t) -> Result<(), i32> {
+fn apply_ipv6(
+    nets: &HashSet<Ipv6Net>,
+    verdict: rule_verdict_t,
+    action: rule_action_t,
+    dir: rule_direction_t,
+) -> Result<(), i32> {
     for ip_net in nets {
         let key = ipv6_rule_key {
             prefixlen: ip_net.prefix_len() as u32,
             // Octets are already in network order — write them as bytes.
-            addr: in6_addr { in6_u: in6_addr__bindgen_ty_1 { u6_addr8: ip_net.addr().octets() } },
+            addr: in6_addr {
+                in6_u: in6_addr__bindgen_ty_1 {
+                    u6_addr8: ip_net.addr().octets(),
+                },
+            },
         };
         check(unsafe { manage_ipv6_rule(&key, verdict, action, dir) })?;
     }
@@ -135,7 +170,12 @@ fn apply_ipv6(nets: &HashSet<Ipv6Net>, verdict: rule_verdict_t, action: rule_act
 }
 
 /// Upsert or delete one set of ports in the `dir` map with `verdict`.
-fn apply_ports(ports: &HashSet<u16>, verdict: rule_verdict_t, action: rule_action_t, dir: rule_direction_t) -> Result<(), i32> {
+fn apply_ports(
+    ports: &HashSet<u16>,
+    verdict: rule_verdict_t,
+    action: rule_action_t,
+    dir: rule_direction_t,
+) -> Result<(), i32> {
     for port in ports {
         let key = port_rule_key { port: port.to_be() };
         check(unsafe { manage_port_rule(&key, verdict, action, dir) })?;

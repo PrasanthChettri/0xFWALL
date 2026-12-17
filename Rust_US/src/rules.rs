@@ -1,16 +1,16 @@
-use std::fs;
-use serde::{Deserialize, Deserializer};
 use ipnet::{Ipv4Net, Ipv6Net};
+use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;
+use std::fs;
 use std::hash::Hash;
-
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 #[repr(u8)]
 pub enum DefaultPolicy {
-    #[default] Deny,
-    Allow
+    #[default]
+    Deny,
+    Allow,
 }
 
 /// Networks are normalised (host bits zeroed with `trunc()`) while they are
@@ -30,15 +30,21 @@ pub struct RuleSet {
     #[serde(deserialize_with = "ipv6_set")]
     pub allowed_ipv6: HashSet<Ipv6Net>,
     pub allowed_ports: HashSet<u16>,
-    pub default_policy: DefaultPolicy
+    pub default_policy: DefaultPolicy,
 }
 
 fn ipv4_set<'de, D: Deserializer<'de>>(d: D) -> Result<HashSet<Ipv4Net>, D::Error> {
-    Ok(Vec::<Ipv4Net>::deserialize(d)?.into_iter().map(|n| n.trunc()).collect())
+    Ok(Vec::<Ipv4Net>::deserialize(d)?
+        .into_iter()
+        .map(|n| n.trunc())
+        .collect())
 }
 
 fn ipv6_set<'de, D: Deserializer<'de>>(d: D) -> Result<HashSet<Ipv6Net>, D::Error> {
-    Ok(Vec::<Ipv6Net>::deserialize(d)?.into_iter().map(|n| n.trunc()).collect())
+    Ok(Vec::<Ipv6Net>::deserialize(d)?
+        .into_iter()
+        .map(|n| n.trunc())
+        .collect())
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -50,7 +56,7 @@ pub struct Rules {
 impl Rules {
     /// Read, parse and validate a rules file. The error is a readable message
     /// (I/O, JSON, or a blocked/allowed conflict) meant for the log.
-    pub fn load_from_file(f_path : &str) -> Result<Self, String> {
+    pub fn load_from_file(f_path: &str) -> Result<Self, String> {
         let content = fs::read_to_string(f_path).map_err(|e| format!("{f_path}: {e}"))?;
         let rules: Rules = serde_json::from_str(&content).map_err(|e| format!("{f_path}: {e}"))?;
         rules.ingress.validate("ingress")?;
@@ -63,8 +69,14 @@ impl Rules {
         let (ingress_add, ingress_delete) = current_rules.ingress.diff(&new_rules.ingress);
         let (egress_add, egress_delete) = current_rules.egress.diff(&new_rules.egress);
         (
-            Rules { ingress: ingress_add, egress: egress_add },
-            Rules { ingress: ingress_delete, egress: egress_delete },
+            Rules {
+                ingress: ingress_add,
+                egress: egress_add,
+            },
+            Rules {
+                ingress: ingress_delete,
+                egress: egress_delete,
+            },
         )
     }
 }
@@ -79,18 +91,30 @@ impl RuleSet {
         let mut problems = Vec::new();
 
         let v4: Vec<_> = self.blocked_ipv4.intersection(&self.allowed_ipv4).collect();
-        if !v4.is_empty() { problems.push(format!("ipv4 {v4:?}")); }
+        if !v4.is_empty() {
+            problems.push(format!("ipv4 {v4:?}"));
+        }
 
         let v6: Vec<_> = self.blocked_ipv6.intersection(&self.allowed_ipv6).collect();
-        if !v6.is_empty() { problems.push(format!("ipv6 {v6:?}")); }
+        if !v6.is_empty() {
+            problems.push(format!("ipv6 {v6:?}"));
+        }
 
-        let ports: Vec<_> = self.blocked_ports.intersection(&self.allowed_ports).collect();
-        if !ports.is_empty() { problems.push(format!("ports {ports:?}")); }
+        let ports: Vec<_> = self
+            .blocked_ports
+            .intersection(&self.allowed_ports)
+            .collect();
+        if !ports.is_empty() {
+            problems.push(format!("ports {ports:?}"));
+        }
 
         if problems.is_empty() {
             Ok(())
         } else {
-            Err(format!("{dir}: entries in both blocked and allowed: {}", problems.join("; ")))
+            Err(format!(
+                "{dir}: entries in both blocked and allowed: {}",
+                problems.join("; ")
+            ))
         }
     }
 
@@ -98,12 +122,18 @@ impl RuleSet {
     /// `default_policy`: a delta has no policy of its own, so the caller
     /// must compare policies separately.
     fn diff(&self, new: &RuleSet) -> (RuleSet, RuleSet) {
-        let (blocked_ipv4_add, blocked_ipv4_delete) = diff_set(&self.blocked_ipv4, &new.blocked_ipv4);
-        let (blocked_ipv6_add, blocked_ipv6_delete) = diff_set(&self.blocked_ipv6, &new.blocked_ipv6);
-        let (blocked_ports_add, blocked_ports_delete) = diff_set(&self.blocked_ports, &new.blocked_ports);
-        let (allowed_ipv4_add, allowed_ipv4_delete) = diff_set(&self.allowed_ipv4, &new.allowed_ipv4);
-        let (allowed_ipv6_add, allowed_ipv6_delete) = diff_set(&self.allowed_ipv6, &new.allowed_ipv6);
-        let (allowed_ports_add, allowed_ports_delete) = diff_set(&self.allowed_ports, &new.allowed_ports);
+        let (blocked_ipv4_add, blocked_ipv4_delete) =
+            diff_set(&self.blocked_ipv4, &new.blocked_ipv4);
+        let (blocked_ipv6_add, blocked_ipv6_delete) =
+            diff_set(&self.blocked_ipv6, &new.blocked_ipv6);
+        let (blocked_ports_add, blocked_ports_delete) =
+            diff_set(&self.blocked_ports, &new.blocked_ports);
+        let (allowed_ipv4_add, allowed_ipv4_delete) =
+            diff_set(&self.allowed_ipv4, &new.allowed_ipv4);
+        let (allowed_ipv6_add, allowed_ipv6_delete) =
+            diff_set(&self.allowed_ipv6, &new.allowed_ipv6);
+        let (allowed_ports_add, allowed_ports_delete) =
+            diff_set(&self.allowed_ports, &new.allowed_ports);
 
         let to_add = RuleSet {
             blocked_ipv4: blocked_ipv4_add,
@@ -128,8 +158,14 @@ impl RuleSet {
 }
 
 /// Set difference in both directions: `(in new but not current, in current but not new)`.
-fn diff_set<T: Eq + Hash + Clone>(current: &HashSet<T>, new: &HashSet<T>) -> (HashSet<T>, HashSet<T>) {
-    (new.difference(current).cloned().collect(), current.difference(new).cloned().collect())
+fn diff_set<T: Eq + Hash + Clone>(
+    current: &HashSet<T>,
+    new: &HashSet<T>,
+) -> (HashSet<T>, HashSet<T>) {
+    (
+        new.difference(current).cloned().collect(),
+        current.difference(new).cloned().collect(),
+    )
 }
 
 #[cfg(test)]

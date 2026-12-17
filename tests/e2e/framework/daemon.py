@@ -20,8 +20,6 @@ class FirewallDaemon:
     def start(self, initial_rules: dict):
         self.write_rules(initial_rules)
         config_data = {
-            "epbf_path_ingress": str(self.repo_root / "C" / "target" / "epbf_xdp_ingress.o"),
-            "epbf_path_egress": str(self.repo_root / "C" / "target" / "epbf_tc_egress.o"),
             "rules_path": str(self.rules_path),
             "log_path": str(self.log_path),
             "interface": self.cfg.firewall.iface_name,

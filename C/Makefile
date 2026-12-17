@@ -22,12 +22,15 @@ all: $(TARGET_DIR) $(SKELS) $(LIBLOADER)
 $(TARGET_DIR):
 	mkdir -p $(TARGET_DIR)
 
+# Headers every eBPF program includes
+BPF_HEADERS := shared.h shared_krings.h epbf_helpers.h
+
 # Rule for eBPF ingress
-$(TARGET_DIR)/epbf_xdp_ingress.o: epbf_xdp_ingress.c shared.h epbf_helpers.h
+$(TARGET_DIR)/epbf_xdp_ingress.o: epbf_xdp_ingress.c $(BPF_HEADERS) | $(TARGET_DIR)
 	$(CLANG) $(CFLAGS_BPF) -c $< -o $@
 
 # Rule for eBPF egress
-$(TARGET_DIR)/epbf_tc_egress.o: epbf_tc_egress.c shared.h epbf_helpers.h
+$(TARGET_DIR)/epbf_tc_egress.o: epbf_tc_egress.c $(BPF_HEADERS) | $(TARGET_DIR)
 	$(CLANG) $(CFLAGS_BPF) -c $< -o $@
 
 # Rule for generating skeletons

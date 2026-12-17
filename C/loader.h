@@ -17,8 +17,11 @@ int load_epbf(const char *ifname);
 struct bpf_metadata *get_bpf_obj(void);
 void cleanup(void *bpf_md);
 
-/* Event polling: returns >0 events consumed, 0 on timeout, <0 on error. */
-int poll_logs(void *bpf_md, struct event *event, int ms);
+/* Event polling: waits up to `ms` for block events and copies up to `cap` of
+ * them into `events`. Returns how many it copied (0 on timeout, or when a
+ * signal interrupted the wait), or a negative errno. Events beyond `cap` stay
+ * in the ring buffer for the next call. */
+int poll_logs(void *bpf_md, struct event *events, int cap, int ms);
 
 /* Rule management: returns 0 on success, non-zero on error. */
 int manage_ipv4_rule(const struct ipv4_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction);

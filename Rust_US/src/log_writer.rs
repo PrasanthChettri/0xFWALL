@@ -1,13 +1,13 @@
+use chrono::Local;
 use std::fmt;
-use tokio::fs::OpenOptions;
 use std::io;
 use std::path::Path;
+use tokio::fs::OpenOptions;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time;
 use tokio::time::Duration;
-use tokio::time ; 
-use chrono::{DateTime, Local};
 
 use crate::event::Event;
 
@@ -15,7 +15,7 @@ pub enum LogLevel {
     Debug,
     Warn,
     Error,
-    Info
+    Info,
 }
 
 pub enum LogEntry {
@@ -42,7 +42,7 @@ impl fmt::Display for LogEntry {
                     LogLevel::Debug => "DEBUG",
                     LogLevel::Warn => "WARN",
                     LogLevel::Error => "ERROR",
-                    LogLevel::Info => "INFO"
+                    LogLevel::Info => "INFO",
                 };
                 write!(f, "[{}] {}", label, msg_str)
             }
@@ -78,29 +78,28 @@ pub fn spawn_logger<P: AsRef<Path>>(path: P, buffer_size: usize) -> (LogSender, 
             .open(path)
             .await?;
         let mut writer = BufWriter::new(file);
-        let mut ticker = time::interval(Duration::from_secs(3)) ; 
+        let mut ticker = time::interval(Duration::from_secs(3));
 
         // This loop automatically ends when ALL LogSenders are dropped
-        loop{
-            tokio::select!{
+        loop {
+            tokio::select! {
                 maybe_event = receiver.recv() => {
                     match maybe_event {
-                        Some(e) =>  { 
+                        Some(e) =>  {
                             let now = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-                            let output = format!("[{}] {}\n", now, &e);
+                            let output = format!("[{}] {}\n", now, e);
                             writer.write_all(output.as_bytes()).await?;
                         },
                         None => {
-                            writer.flush().await ;
+                            writer.flush().await?;
                             break;
-                        } 
+                        }
                     }
-                } , 
+                },
                 _ = ticker.tick() => {
-                    writer.flush().await ; 
-                } , 
+                    writer.flush().await?;
+                },
             }
-
         }
         Ok(())
     });

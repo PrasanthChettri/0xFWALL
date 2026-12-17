@@ -1,5 +1,6 @@
-/* Userspace unit tests for the pure logic in shared.h: block_cause() and
- * PACK_REASON(). shared.h is plain C, so this needs no root and no BPF.
+/* Userspace unit tests for the pure logic in shared.h: block_cause(),
+ * PACK_REASON(), and the conntrack helpers (conn_key_init, ct_is_live,
+ * ct_timeout_ns). shared.h is plain C, so this needs no root and no BPF.
  *
  *   make -C C test
  *
@@ -8,6 +9,7 @@
  * along with it.
  */
 #include <stdio.h>
+#include <string.h>
 #include "shared.h"
 
 #define D RULE_VERDICT_DROP
@@ -139,18 +141,151 @@ static int test_pack_reason(void)
     return failures;
 }
 
+/* ── conn_key_init(): both directions of a flow must produce the same key ────
+ *
+ * Addresses are written as they sit in a packet: network-order words. The
+ * tests build keys from both directions and compare all bytes, padding
+ * included, because that is what the kernel's hash compares.
+ */
+
+static int checks_run;
+
+#define CHECK(cond, ...)                                                       \
+    do {                                                                       \
+        checks_run++;                                                          \
+        if (!(cond)) {                                                         \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);               \
+            fprintf(stderr, __VA_ARGS__);                                      \
+            fputc('\n', stderr);                                               \
+            failures++;                                                        \
+        }                                                                      \
+    } while (0)
+
+/* A key built in memory that was full of junk first: proves conn_key_init
+ * clears every byte, padding too. */
+static struct conn_key key_of(const __u32 src[4], const __u32 dst[4], __u8 ip_type,
+                              __u16 sport, __u16 dport, __u8 proto)
+{
+    struct conn_key k;
+    memset(&k, 0xAB, sizeof(k));
+    conn_key_init(&k, src, dst, ip_type, sport, dport, proto);
+    return k;
+}
+
+static int same_key(const struct conn_key *a, const struct conn_key *b)
+{
+    return memcmp(a, b, sizeof(*a)) == 0;
+}
+
+static const __u32 V4_HOST[4] = { 0x0164a8c0, 0, 0, 0 };   /* 192.168.100.1 */
+static const __u32 V4_PEER[4] = { 0x0264a8c0, 0, 0, 0 };   /* 192.168.100.2 */
+static const __u32 V4_OTHER[4] = { 0x0364a8c0, 0, 0, 0 };  /* 192.168.100.3 */
+/* 2001:db8:100::1 and ::2: equal in the first three words, so the
+ * comparison has to reach the last one. */
+static const __u32 V6_HOST[4] = { 0xb80d0120, 0x00000001, 0, 0x01000000 };
+static const __u32 V6_PEER[4] = { 0xb80d0120, 0x00000001, 0, 0x02000000 };
+
+#define P(port) ((__u16)(((port) >> 8) | (((port) & 0xff) << 8)))  /* htons */
+
+static int test_conn_key(void)
+{
+    int failures = 0;
+    struct conn_key out, back;
+
+    /* IPv4 TCP: host:40000 -> peer:443 and the reply peer:443 -> host:40000. */
+    out  = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(40000), P(443), IPPROTO_TCP);
+    back = key_of(V4_PEER, V4_HOST, IPTYPE_IPV4, P(443), P(40000), IPPROTO_TCP);
+    CHECK(same_key(&out, &back), "IPv4 TCP: the reply does not map to the request's key");
+    CHECK(out._pad[0] == 0 && out._pad[1] == 0, "padding was not zeroed");
+    CHECK(out.ip_a[1] == 0 && out.ip_a[2] == 0 && out.ip_a[3] == 0 &&
+          out.ip_b[1] == 0 && out.ip_b[2] == 0 && out.ip_b[3] == 0,
+          "IPv4 key has junk in address words 1-3");
+
+    /* Ports travel with their address. */
+    if (out.ip_a[0] == V4_HOST[0]) {
+        CHECK(out.p_a == P(40000) && out.p_b == P(443), "ports not swapped with addresses");
+    } else {
+        CHECK(out.p_a == P(443) && out.p_b == P(40000), "ports not swapped with addresses");
+    }
+
+    /* IPv6 UDP, addresses that differ only in the last word. */
+    out  = key_of(V6_HOST, V6_PEER, IPTYPE_IPV6, P(5353), P(53), IPPROTO_UDP);
+    back = key_of(V6_PEER, V6_HOST, IPTYPE_IPV6, P(53), P(5353), IPPROTO_UDP);
+    CHECK(same_key(&out, &back), "IPv6 UDP: the reply does not map to the request's key");
+
+    /* Same address on both ends: the ports must decide the order. */
+    out  = key_of(V4_HOST, V4_HOST, IPTYPE_IPV4, P(1), P(2), IPPROTO_TCP);
+    back = key_of(V4_HOST, V4_HOST, IPTYPE_IPV4, P(2), P(1), IPPROTO_TCP);
+    CHECK(same_key(&out, &back), "equal addresses: A:1->A:2 and A:2->A:1 differ");
+
+    /* ICMP echo: the id sits in both ports. */
+    out  = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(0x1234), P(0x1234), IPPROTO_ICMP);
+    back = key_of(V4_PEER, V4_HOST, IPTYPE_IPV4, P(0x1234), P(0x1234), IPPROTO_ICMP);
+    CHECK(same_key(&out, &back), "ICMP echo: the reply does not map to the request's key");
+
+    /* Anything that is a different flow must be a different key. */
+    struct conn_key base = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(40000), P(443), IPPROTO_TCP);
+    struct conn_key k;
+
+    k = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(40001), P(443), IPPROTO_TCP);
+    CHECK(!same_key(&base, &k), "a different source port maps to the same flow");
+    k = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(40000), P(444), IPPROTO_TCP);
+    CHECK(!same_key(&base, &k), "a different destination port maps to the same flow");
+    k = key_of(V4_HOST, V4_OTHER, IPTYPE_IPV4, P(40000), P(443), IPPROTO_TCP);
+    CHECK(!same_key(&base, &k), "a different peer maps to the same flow");
+    k = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(40000), P(443), IPPROTO_UDP);
+    CHECK(!same_key(&base, &k), "UDP maps to the TCP flow with the same ports");
+    k = key_of(V4_HOST, V4_PEER, IPTYPE_IPV4, P(443), P(40000), IPPROTO_TCP);
+    CHECK(!same_key(&base, &k), "swapping only the ports maps to the same flow");
+
+    return failures;
+}
+
+/* ── ct_is_live() and ct_timeout_ns() ──────────────────────────────────────── */
+
+static int test_ct_expiry(void)
+{
+    int failures = 0;
+    const __u64 S = CT_NSEC_PER_SEC;
+    const __u64 seen = 1000 * S;
+
+    /* Golden timeouts: changing one should be a decision, not an accident. */
+    CHECK(ct_timeout_ns(IPPROTO_TCP)    == 300 * S, "TCP timeout");
+    CHECK(ct_timeout_ns(IPPROTO_UDP)    ==  60 * S, "UDP timeout");
+    CHECK(ct_timeout_ns(IPPROTO_ICMP)   ==  30 * S, "ICMP timeout");
+    CHECK(ct_timeout_ns(IPPROTO_ICMPV6) ==  30 * S, "ICMPv6 timeout");
+    CHECK(ct_timeout_ns(IPPROTO_GRE)    ==  60 * S, "timeout for other protocols");
+
+    /* Live strictly before the timeout, expired at it. */
+    CHECK( ct_is_live(seen, seen,                IPPROTO_TCP), "just seen");
+    CHECK( ct_is_live(seen, seen + 300 * S - 1,  IPPROTO_TCP), "1 ns before the TCP timeout");
+    CHECK(!ct_is_live(seen, seen + 300 * S,      IPPROTO_TCP), "at the TCP timeout");
+    CHECK(!ct_is_live(seen, seen + 3600 * S,     IPPROTO_TCP), "an hour later");
+    CHECK( ct_is_live(seen, seen + 59 * S,       IPPROTO_UDP), "59 s after a UDP packet");
+    CHECK(!ct_is_live(seen, seen + 60 * S,       IPPROTO_UDP), "60 s after a UDP packet");
+    CHECK(!ct_is_live(seen, seen + 30 * S,       IPPROTO_ICMP), "30 s after an ICMP echo");
+
+    /* Another CPU refreshed the entry after this CPU read the clock. */
+    CHECK( ct_is_live(seen + 5, seen, IPPROTO_UDP), "last_seen ahead of now must count as live");
+
+    return failures;
+}
+
 int main(void)
 {
     int failures = 0;
     failures += test_block_cause();
     failures += test_pack_reason();
+    failures += test_conn_key();
+    failures += test_ct_expiry();
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    printf("ok: block_cause (%zu cases), PACK_REASON (%zu cases)\n",
+    printf("ok: block_cause (%zu cases), PACK_REASON (%zu cases), conntrack (%d checks)\n",
            sizeof(cause_cases) / sizeof(cause_cases[0]),
-           sizeof(reason_cases) / sizeof(reason_cases[0]));
+           sizeof(reason_cases) / sizeof(reason_cases[0]),
+           checks_run);
     return 0;
 }

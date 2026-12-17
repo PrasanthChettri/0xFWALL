@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,11 +20,25 @@ struct bpf_metadata {
     int ingress_ifindex, ingress_ipv4_rule_map_fd, ingress_ipv6_rule_map_fd, ingress_port_rule_map_fd;
     int egress_ifindex, egress_ipv4_rule_map_fd, egress_ipv6_rule_map_fd, egress_port_rule_map_fd;
     
+    /* Shared by both skeletons: the ingress one creates them, the egress one
+     * reuses the fds (see load_tc). */
     int log_map_fd;
+    int conntrack_map_fd;
+
     struct ring_buffer *log_rb;
-    struct event *latest_event;
     pthread_mutex_t log_rb_lock;
+
+    /* The caller's buffer for the poll in progress, filled by handle_log_rb.
+     * Only valid while poll_logs holds log_rb_lock. */
+    struct event *batch;
+    int batch_cap;
+    int batch_len;
 };
+
+/* handle_log_rb's "batch is full" signal. A negative return stops
+ * ring_buffer__poll after the current record, which has already been stored,
+ * and the rest stay in the ring for the next poll. */
+#define LOG_BATCH_FULL (-ENOSPC)
 
 struct bpf_metadata *bm;
 
@@ -34,18 +49,15 @@ struct bpf_metadata* get_bpf_obj(void) {
 
 int handle_log_rb(void *ctx, void *data, size_t len) {
     struct bpf_metadata *bpf_md = (struct bpf_metadata *)ctx;
-    const struct event *event = (const struct event *)data;
 
-    if (!bpf_md || !bpf_md->latest_event || !data) {
-        return -1;
+    /* Skip a record we can't use instead of failing the poll: an error here
+     * would stop the poll and lose the records already in the batch. */
+    if (!bpf_md || !bpf_md->batch || !data || len != sizeof(struct event)) {
+        return 0;
     }
 
-    if (len != sizeof(struct event)) {
-        return -1;
-    }
-
-    memcpy(bpf_md->latest_event, event, sizeof(*event));
-    return 0;
+    memcpy(&bpf_md->batch[bpf_md->batch_len++], data, sizeof(struct event));
+    return bpf_md->batch_len >= bpf_md->batch_cap ? LOG_BATCH_FULL : 0;
 }
 
 int load_xdp(const char *ifname) {
@@ -65,9 +77,11 @@ int load_xdp(const char *ifname) {
     bm->ingress_ipv6_rule_map_fd = bpf_map__fd(bm->ingress_skel->maps.ingress_ipv6_rule_table);
     bm->ingress_port_rule_map_fd = bpf_map__fd(bm->ingress_skel->maps.ingress_port_rule_table);
     bm->log_map_fd = bpf_map__fd(bm->ingress_skel->maps.events);
-    
+    bm->conntrack_map_fd = bpf_map__fd(bm->ingress_skel->maps.conntrack_map);
+
     bm->log_rb = ring_buffer__new(bm->log_map_fd, handle_log_rb, bm, NULL);
-    if (bm->ingress_port_rule_map_fd < 0 || bm->ingress_ipv4_rule_map_fd < 0 || bm->ingress_ipv6_rule_map_fd < 0 || bm->log_map_fd < 0 || !bm->log_rb) {
+    if (bm->ingress_port_rule_map_fd < 0 || bm->ingress_ipv4_rule_map_fd < 0 || bm->ingress_ipv6_rule_map_fd < 0 ||
+        bm->log_map_fd < 0 || bm->conntrack_map_fd < 0 || !bm->log_rb) {
         return -1;
     }
 
@@ -91,12 +105,17 @@ int load_tc(const char* ifname) {
         return -1;
     }
 
-    /* Reuse log map from XDP */
-    if (bm->log_map_fd >= 0) {
-        err = bpf_map__reuse_fd(bm->egress_skel->maps.events, bm->log_map_fd);
-        if (err) {
-            return err;
-        }
+    /* Both programs declare the event ring buffer and the conntrack map
+     * (shared_krings.h). Point the egress skeleton at the ingress instances
+     * before __load(), which would otherwise create a second, unconnected
+     * copy of each: egress would record flows that ingress never sees. */
+    err = bpf_map__reuse_fd(bm->egress_skel->maps.events, bm->log_map_fd);
+    if (err) {
+        return err;
+    }
+    err = bpf_map__reuse_fd(bm->egress_skel->maps.conntrack_map, bm->conntrack_map_fd);
+    if (err) {
+        return err;
     }
 
     err = epbf_tc_egress__load(bm->egress_skel);
@@ -163,7 +182,7 @@ void cleanup(void *bpf_md) {
         ring_buffer__free(bpf_md_s->log_rb);
         bpf_md_s->log_rb = NULL;
     }
-    bpf_md_s->latest_event = NULL;
+    bpf_md_s->batch = NULL;
     pthread_mutex_unlock(&bpf_md_s->log_rb_lock);
     pthread_mutex_destroy(&bpf_md_s->log_rb_lock);
 
@@ -178,103 +197,77 @@ void cleanup(void *bpf_md) {
     bm = NULL;
 }
 
-int poll_logs(void *bpf_md, struct event *event, int ms) {
+int poll_logs(void *bpf_md, struct event *events, int cap, int ms) {
     struct bpf_metadata *bpf_md_s = (struct bpf_metadata *)bpf_md;
-    int err;
+    int err, n;
 
-    if (!bpf_md_s || !event || !bpf_md_s->log_rb) {
-        return -1;
+    if (!bpf_md_s || !events || cap <= 0 || !bpf_md_s->log_rb) {
+        return -EINVAL;
     }
 
     pthread_mutex_lock(&bpf_md_s->log_rb_lock);
-    bpf_md_s->latest_event = event;
+    bpf_md_s->batch = events;
+    bpf_md_s->batch_cap = cap;
+    bpf_md_s->batch_len = 0;
     err = ring_buffer__poll(bpf_md_s->log_rb, ms);
-    bpf_md_s->latest_event = NULL;
+    n = bpf_md_s->batch_len;
+    bpf_md_s->batch = NULL;
     pthread_mutex_unlock(&bpf_md_s->log_rb_lock);
-    return err;
+
+    /* -EINTR: a signal (SIGHUP, SIGINT) landed during epoll_wait. Not an
+     * error; the caller just polls again. */
+    if (err == -EINTR || err == LOG_BATCH_FULL) {
+        return n;
+    }
+    return err < 0 ? err : n;
 }
 
-// TODO : Too many branches for updation, can optimize it with specific functions and less instructions and check overhead
-// for now it is fine
-int manage_ipv4_rule(
-    const struct ipv4_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
-) {
-    if (!bm || !rk) {
-        return -1;
-    }
-
-    int fd = (direction == RULE_DIRECTION_INGRESS) ? bm->ingress_ipv4_rule_map_fd : bm->egress_ipv4_rule_map_fd;
-    if (fd <= 0) {
+/* Upsert or delete one key in a rule map. The three manage_*_rule functions
+ * differ only in which map they pick. */
+static int apply_rule(int fd, const void *key, rule_verdict_t verdict, rule_action_t action) {
+    if (fd <= 0 || !key) {
         return -1;
     }
 
     struct rule_value rval = { .verdict = verdict };
-    int status;
     switch (action) {
         case RULE_ACTION_UPSERT:
-            status = bpf_map_update_elem(fd, rk, &rval, BPF_ANY);
-            break;
+            return bpf_map_update_elem(fd, key, &rval, BPF_ANY);
         case RULE_ACTION_DELETE:
-            status = bpf_map_delete_elem(fd, rk);
-            break;
+            return bpf_map_delete_elem(fd, key);
         default:
-            status = -2;
+            return -2;
     }
-    return status;
+}
+
+int manage_ipv4_rule(
+    const struct ipv4_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
+) {
+    if (!bm) {
+        return -1;
+    }
+    int fd = (direction == RULE_DIRECTION_INGRESS) ? bm->ingress_ipv4_rule_map_fd : bm->egress_ipv4_rule_map_fd;
+    return apply_rule(fd, rk, verdict, action);
 }
 
 int manage_ipv6_rule(
     const struct ipv6_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
 ) {
-    if (!bm || !rk) {
+    if (!bm) {
         return -1;
     }
-
     int fd = (direction == RULE_DIRECTION_INGRESS) ? bm->ingress_ipv6_rule_map_fd : bm->egress_ipv6_rule_map_fd;
-    if (fd <= 0) {
-        return -1;
-    }
-
-    struct rule_value rval = { .verdict = verdict };
-    int status;
-    switch (action) {
-        case RULE_ACTION_UPSERT:
-            status = bpf_map_update_elem(fd, rk, &rval, BPF_ANY);
-            break;
-        case RULE_ACTION_DELETE:
-            status = bpf_map_delete_elem(fd, rk);
-            break;
-        default:
-            status = -2;
-    }
-    return status;
+    return apply_rule(fd, rk, verdict, action);
 }
 
 int manage_port_rule(
     const struct port_rule_key *rk, const rule_verdict_t verdict, rule_action_t action, rule_direction_t direction
 ) {
-    if (!bm || !rk) {
+    if (!bm) {
         return -1;
     }
-
     int fd = (direction == RULE_DIRECTION_INGRESS) ? bm->ingress_port_rule_map_fd : bm->egress_port_rule_map_fd;
-    if (fd <= 0) {
-        return -1;
-    }
-
-    struct rule_value rval = { .verdict = verdict };
-    int status;
-    switch (action) {
-        case RULE_ACTION_UPSERT:
-            status = bpf_map_update_elem(fd, rk, &rval, BPF_ANY);
-            break;
-        case RULE_ACTION_DELETE:
-            status = bpf_map_delete_elem(fd, rk);
-            break;
-        default:
-            status = -2;
-    }
-    return status;
+    return apply_rule(fd, rk, verdict, action);
 }
 
 int manage_policy(policy_t policy, rule_direction_t direction) {

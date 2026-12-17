@@ -20,7 +20,10 @@ fn main() {
 
     println!("cargo:rerun-if-changed={}", loader_h.display());
     println!("cargo:rerun-if-changed={}", shared_h.display());
-    println!("cargo:rerun-if-changed={}", c_lib_dir.join("libloader.a").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        c_lib_dir.join("libloader.a").display()
+    );
     println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
 
     // Bindings are regenerated from the headers on every change, but
@@ -35,7 +38,10 @@ fn main() {
     let bindings = bindgen::Builder::default()
         .header(loader_h.to_str().expect("C header path must be UTF-8"))
         .clang_arg(format!("-I{}", c_dir.display()))
-        .clang_arg(format!("-I/usr/include/{}-linux-gnu", env::var("CARGO_CFG_TARGET_ARCH").unwrap()))
+        .clang_arg(format!(
+            "-I/usr/include/{}-linux-gnu",
+            env::var("CARGO_CFG_TARGET_ARCH").unwrap()
+        ))
         // Types
         .allowlist_type("event")
         .allowlist_type("ipv4_rule_key")
@@ -50,7 +56,9 @@ fn main() {
         // Functions
         .allowlist_function("load_epbf|get_bpf_obj|cleanup|poll_logs|manage_.*_rule|manage_policy")
         // #define constants
-        .allowlist_var("MAX_BLOCKED_.*|RULE_ACTION_DROP|IPTYPE_.*|INGRESS_BLOCK.*|EGRESS_BLOCK.*|CONNTRACK_(NEW|SEEN)|POLICY_.*|REASON_.*")
+        .allowlist_var(
+            "MAX_BLOCKED_.*|IPTYPE_.*|INGRESS_BLOCK.*|EGRESS_BLOCK.*|POLICY_.*|REASON_.*",
+        )
         // RULE_ACTION_UPSERT instead of rule_action_t_RULE_ACTION_UPSERT
         .prepend_enum_name(false)
         .derive_default(true)
@@ -71,9 +79,8 @@ fn main() {
 /// Fail the build if `lib` is missing or older than any of `headers`.
 fn assert_lib_fresh(lib: &Path, headers: &[&Path]) {
     let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified());
-    let lib_time = mtime(lib).unwrap_or_else(|_| {
-        panic!("{} not found — run `make -C C` first", lib.display())
-    });
+    let lib_time = mtime(lib)
+        .unwrap_or_else(|_| panic!("{} not found — run `make -C C` first", lib.display()));
     for header in headers {
         if mtime(header).is_ok_and(|t| t > lib_time) {
             panic!(

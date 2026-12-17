@@ -5,10 +5,10 @@ import sys
 
 def get_pid(process_name):
     try:
-        # Using pgrep is more reliable than parsing ps output manually
-        output = subprocess.check_output(["pgrep", "-f", process_name])
-        pids = output.decode().strip().split("n")
-        return [int(pid) for pid in pids]
+        # -x matches the process name exactly. -f would match any command line
+        # that mentions it, such as an editor or `cargo run` in Rust_US/.
+        output = subprocess.check_output(["pgrep", "-x", process_name])
+        return [int(pid) for pid in output.decode().split()]
     except subprocess.CalledProcessError:
         return []
 

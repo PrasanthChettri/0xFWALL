@@ -10,7 +10,8 @@
 #   sudo ./tests/bootstrap_env.sh              # install toolchain, then check
 #   sudo ./tests/bootstrap_env.sh --check-only # assert only, install nothing
 #
-# Exits non-zero if any hard requirement is missing, so run_e2e.sh can gate on it.
+# Exits non-zero if any hard requirement is missing, so a CI job or a wrapper
+# script can gate on it.
 
 set -uo pipefail
 
@@ -23,7 +24,7 @@ WARNINGS=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --check-only|--no-install) DO_INSTALL=0 ;;
-        -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -174,7 +175,7 @@ if [ -f /usr/include/bpf/libbpf.h ]; then
             fail "libbpf is too old: no $sym in /usr/include/bpf/libbpf.h.
          loader.c needs libbpf >= 1.3. Ubuntu 22.04 (jammy) only offers
          0.5.0 - use Ubuntu 24.04, or build libbpf into ~/.local per
-         documentation/project_setup_guide.md section 2 Option B."
+         documentation/development.md (user-local toolchain)."
         fi
     done
 else

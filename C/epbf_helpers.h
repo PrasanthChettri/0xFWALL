@@ -10,7 +10,24 @@
 #include <linux/in.h>
 #include <bpf/bpf_helpers.h>
 #include "shared.h"
- 
+#include "shared_krings.h"
+
+/* The first 8 bytes of an ICMP or ICMPv6 echo request/reply; both use the same
+ * layout. Declared here because <linux/icmp.h> pulls in glibc's
+ * <sys/socket.h>, which does not build for the BPF target. */
+struct icmp_echo_hdr {
+    __u8   type;
+    __u8   code;
+    __u16  checksum;
+    __be16 id;
+    __be16 sequence;
+};
+
+#define ICMP_TYPE_ECHO_REPLY      0
+#define ICMP_TYPE_ECHO_REQUEST    8
+#define ICMPV6_TYPE_ECHO_REQUEST  128
+#define ICMPV6_TYPE_ECHO_REPLY    129
+
 /* ── Map definition macro ───────────────────────────────────────────────────
  *
  * Both programs need three maps with the same shape but different names.
@@ -93,30 +110,56 @@
         _verdict;                                                              \
     })
 
-static __always_inline int
-make_conn_key(struct conn_key *key, void *src_ip, void *dst_ip, int ip_type, 
-        __u16 sport, __u16 dport, __u8 proto)  {
-    __builtin_memset(key, 0, sizeof(struct conn_key)) ; 
-    key->proto = proto ; 
-    key->ip_type = ip_type ; 
+/* Copy the source and destination addresses out of an IPv4 or IPv6 header
+ * as four network-order words each. IPv4 fills word 0 and zeroes the rest. */
+static __always_inline void
+load_addrs(void *ip, int ip_type, __u32 src[4], __u32 dst[4])
+{
     if (ip_type == IPTYPE_IPV4) {
-        __u32 sip = ((struct iphdr *) src_ip) -> saddr ; 
-        __u32 dip = ((struct iphdr *) dst_ip) -> daddr ; 
-        if (sip > dip) {
-            key->ip_a[0] = sip ; 
-            key->ip_b[0] = dip ; 
-            key->p_a =  sport ; 
-            key->p_b = dport ; 
-        } else {
-            key->ip_a[0] = dip ; 
-            key->ip_b[0] = sip ; 
-            key->p_a =  dport ; 
-            key->p_b = sport ; 
+        struct iphdr *ip4 = (struct iphdr *)ip;
+        src[0] = ip4->saddr;
+        dst[0] = ip4->daddr;
+        src[1] = src[2] = src[3] = 0;
+        dst[1] = dst[2] = dst[3] = 0;
+    } else {
+        struct ipv6hdr *ip6 = (struct ipv6hdr *)ip;
+        #pragma unroll
+        for (int i = 0; i < 4; i++) {
+            src[i] = ip6->saddr.s6_addr32[i];
+            dst[i] = ip6->daddr.s6_addr32[i];
         }
-        return 0;
     }
 }
 
+/* The conntrack key of this packet's flow. Same key in both directions. */
+static __always_inline void
+make_conn_key(struct conn_key *key, void *ip, int ip_type,
+              __u16 sport, __u16 dport, __u8 proto)
+{
+    __u32 src[4], dst[4];
+    load_addrs(ip, ip_type, src, dst);
+    conn_key_init(key, src, dst, ip_type, sport, dport, proto);
+}
+
+/* Record that a packet of this flow was let through. `st` is the entry the
+ * caller already looked up, or NULL for a flow not in the map yet. A plain
+ * store refreshes an existing entry: no helper call, and a racing refresh from
+ * another CPU writes an equally good timestamp. */
+static __always_inline void
+ct_record(const struct conn_key *key, struct conn_state *st, __u64 now)
+{
+    if (st) {
+        st->last_seen_ns = now;
+        return;
+    }
+    struct conn_state fresh = { .last_seen_ns = now };
+    bpf_map_update_elem(&CONNTRACK_MAP, key, &fresh, BPF_ANY);
+}
+
+/* Parse the L4 header. TCP and UDP give their ports. ICMP and ICMPv6 echo
+ * requests and replies give their echo id as both ports, so a ping and its
+ * reply share a conntrack key. Other ICMP messages leave both ports 0.
+ * Returns 1 if the L4 header was read, 0 otherwise. */
 static __always_inline int
 extract_transport_ports(void *ip_hdr, void *data_end, int ip_type,
                         __u16 *sport, __u16 *dport, __u8 *proto_out)
@@ -137,7 +180,8 @@ extract_transport_ports(void *ip_hdr, void *data_end, int ip_type,
  
         #pragma unroll
         for (int i = 0; i < MAX_IPV6_EXT_HDRS; i++) {
-            if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP || protocol == IPPROTO_ICMP)
+            if (protocol == IPPROTO_TCP || protocol == IPPROTO_UDP ||
+                protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6)
                 break;
             if (protocol == IPPROTO_HOPOPTS ||
                 protocol == IPPROTO_ROUTING ||
@@ -173,11 +217,18 @@ extract_transport_ports(void *ip_hdr, void *data_end, int ip_type,
         if ((void *)(udp + 1) > data_end) return 0;
         *sport = udp->source;
         *dport = udp->dest;
-    } else if (protocol == IPPROTO_ICMP){
-    }else {
+    } else if (protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6) {
+        struct icmp_echo_hdr *icmp = (struct icmp_echo_hdr *)cursor;
+        if ((void *)(icmp + 1) > data_end) return 0;
+        const int is_echo = protocol == IPPROTO_ICMP
+            ? (icmp->type == ICMP_TYPE_ECHO_REQUEST || icmp->type == ICMP_TYPE_ECHO_REPLY)
+            : (icmp->type == ICMPV6_TYPE_ECHO_REQUEST || icmp->type == ICMPV6_TYPE_ECHO_REPLY);
+        if (is_echo)
+            *sport = *dport = icmp->id;
+    } else {
         return 0;
     }
- 
+
     return 1;
 }
 
@@ -195,21 +246,7 @@ fill_event(struct event *ev,
     ev->cause      = cause;
     ev->reason     = reason;
     ev->event_type = event_type;
-
-    if (ip_type == IPTYPE_IPV4) {
-        struct iphdr *ip4 = (struct iphdr *)ip;
-        ev->src_ip[0] = ip4->saddr;
-        ev->src_ip[1] = ev->src_ip[2] = ev->src_ip[3] = 0;
-        ev->dst_ip[0] = ip4->daddr;
-        ev->dst_ip[1] = ev->dst_ip[2] = ev->dst_ip[3] = 0;
-    } else {
-        struct ipv6hdr *ip6 = (struct ipv6hdr *)ip;
-        #pragma unroll
-        for (int i = 0; i < 4; i++) {
-            ev->src_ip[i] = ip6->saddr.s6_addr32[i];
-            ev->dst_ip[i] = ip6->daddr.s6_addr32[i];
-        }
-    }
+    load_addrs(ip, ip_type, ev->src_ip, ev->dst_ip);
 }
 
 /* Log a dropped packet. `cause` is what block_cause() returned, `reason` the
